@@ -77,6 +77,17 @@ ENGINES = {
             "row_engine": "legacy",
         },
     },
+    # Only the reshape switch, for the PR that adds it before the others exist.
+    "reshape_pandas": {
+        "reshape": {"engine": "pandas"},
+        "figure": {},
+        "end_to_end": {"reshape_engine": "pandas"},
+    },
+    "reshape_numpy": {
+        "reshape": {"engine": "numpy"},
+        "figure": {},
+        "end_to_end": {"reshape_engine": "numpy"},
+    },
     "new": {
         "reshape": {"engine": "numpy"},
         "figure": {"figure_engine": "go_figure", "row_engine": "vectorised"},

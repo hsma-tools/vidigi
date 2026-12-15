@@ -1,8 +1,7 @@
-import gc
 import hashlib
 import time
 import warnings
-from typing import Literal, TypeAlias
+from typing import Literal, TypeAlias, get_args
 
 import numpy as np
 import pandas as pd
@@ -28,6 +27,12 @@ _UNSET = object()
 # completions; the value is still validated at runtime, since annotations are not
 # enforced.
 SnapshotAlignment: TypeAlias = Literal["warm_up", "run_start"]
+
+# How `reshape_for_animations` builds its snapshots. Both give identical output;
+# "pandas" is the original implementation, kept so the two can be compared. Matching
+# is case-insensitive, and the value is validated at runtime, since annotations are
+# not enforced.
+ReshapeEngine: TypeAlias = Literal["numpy", "pandas"]
 
 
 def _warn_on_entities_without_an_arrival(
@@ -141,301 +146,27 @@ def _warn_on_unpositioned_rendered_events(
     )
 
 
-@_enforce_int_params(
-    ["every_x_time_units", "limit_duration", "step_snapshot_max", "warm_up"],
-    allow_none=["limit_duration"],
-)
-def reshape_for_animations(
-    event_log: pd.DataFrame,
-    every_x_time_units: int = 10,
-    limit_duration: int | None = 10 * 60 * 24,
-    step_snapshot_max: int = 60,
-    step_snapshot_max_overrides: dict | None = None,
-    time_col_name: str = "time",
-    entity_col_name: str = "entity_id",
-    event_type_col_name: str = "event_type",
-    event_col_name: str = "event",
-    pathway_col_name: str | None = None,
-    debug_mode: bool = False,
-    save_intermediate_outputs: bool | str | None = False,
-    run_number: int | None = None,
-    run_col_name: str | None = "auto",
-    warm_up: int = 0,
-    snapshot_alignment: SnapshotAlignment = "warm_up",
-) -> pd.DataFrame:
+def _snapshot_rows_pandas(
+    event_log,
+    pivoted_log,
+    caps,
+    *,
+    warm_up,
+    limit_duration,
+    every_x_time_units,
+    grid_origin,
+    step_snapshot_max,
+    time_col_name,
+    entity_col_name,
+    event_type_col_name,
+    event_col_name,
+):
+    """The original snapshot loop of `reshape_for_animations` (`engine="pandas"`).
+
+    Filters, sorts and groups the whole log once per snapshot. Kept as it was in
+    2.0.0, and the reference `_snapshot_rows_numpy` is tested against.
     """
-    Reshape event log data for animation purposes.
-
-    This function processes an event log to create a series of snapshots at regular time intervals,
-    suitable for creating animations of patient flow through a system.
-
-    Parameters
-    ----------
-    event_log : pd.DataFrame, EventLogger, or TrialLogger
-        The input event log containing entity events and timestamps in the form of a number of time
-        units since the simulation began. A `vidigi.logging.EventLogger` or
-        `TrialLogger` may be passed directly, in which case its `.to_dataframe()`
-        is called for you.
-    every_x_time_units : int, optional
-        The time interval between snapshots in preferred time units (default is 10).
-    limit_duration : int, optional
-        The time at which the animation stops, in preferred time units (default is 10
-        days). Together with `warm_up` this defines the animation window, which runs
-        from `warm_up` to `limit_duration`.
-    step_snapshot_max : int, optional
-        The maximum number of entities to include in each snapshot for each event (default is 60).
-        Acts as the fallback for any event not named in `step_snapshot_max_overrides`.
-    step_snapshot_max_overrides : dict, optional
-        A mapping of event name to a per-event `step_snapshot_max`, e.g.
-        ``{"waiting_for_bed": 250}``. Any event not listed uses the scalar
-        `step_snapshot_max`. Default `None` (every event uses `step_snapshot_max`).
-        A key that matches no event in the log raises a warning.
-    time_col_name : str, default="time"
-        Name of the column in `event_log` that contains the timestamp of each event.
-        Timestamps should represent the number of time units since the simulation began.
-    entity_col_name : str, default="entity_id"
-        Name of the column in `event_log` that contains the unique identifier for each entity
-        (e.g., "entity_id", "entity", "patient", "patient_id", "customer", "ID").
-    event_type_col_name : str, default="event_type"
-        Name of the column in `event_log` that specifies the category of the event.
-        Supported event types include 'arrival_departure', 'resource_use',
-        'resource_use_end', and 'queue'.
-    event_col_name : str, default="event"
-        Name of the column in `event_log` that specifies the actual event that occurred.
-    pathway_col_name : str, optional, default=None
-        Name of the column in `event_log` that identifies the specific pathway or
-        process flow the entity is following. If `None`, it is assumed that pathway
-        information is not present.
-    debug_mode : bool, optional
-        If True, print debug information during processing (default is False).
-    save_intermediate_outputs: bool or str, optional
-        For debugging purposes.
-        If True or a string, output a series of csvs with intermediate transformed dataframes.
-        If a string is passed, this will be interpreted as the path to prefix the dataframes with.
-        Default is False.
-    run_number : int, optional
-        Selects a single replication from a `TrialLogger` passed as `event_log`.
-        Only valid with a `TrialLogger`: passing it alongside a DataFrame or an
-        `EventLogger` raises `ValueError`, as does passing a multi-run `TrialLogger`
-        without it.
-    run_col_name : str or None, optional
-        Name of the column identifying which simulation run (replication) each row
-        belongs to, used to reject event logs containing more than one replication.
-        Default is "auto", which looks for a column named (case-insensitively) one of
-        'run', 'run_number', 'replication', 'rep' or 'run_id'. Pass an explicit column
-        name to override the search, or `None` to disable the check.
-    warm_up : int, optional
-        The time at which the animation starts, in preferred time units (default is 0,
-        the beginning of the run). Snapshots then run up to `limit_duration`, spaced
-        `every_x_time_units` apart; `snapshot_alignment` controls exactly where that
-        grid falls.
-
-        This is how to discard a warm-up period. Pass the **whole** event log and set
-        `warm_up` to the end of your warm-up; do not filter the log by time first.
-        Filtering removes the 'arrival' rows of every entity that arrived during the
-        warm-up, and since this function works out who is present from arrival and
-        departure rows, those entities then vanish from every frame - including ones
-        still queuing. `warm_up` trims the window while leaving that history intact.
-    snapshot_alignment : {"warm_up", "run_start"}, optional
-        Which point the snapshot grid counts from when `warm_up` is non-zero. Ignored
-        when `warm_up` is 0, as the two are then identical.
-
-        - "warm_up" (default): snapshots are taken at `warm_up`,
-          `warm_up + every_x_time_units`, and so on, so the first frame lands exactly
-          on the boundary and shows the state of the system as the warm-up ends.
-        - "run_start": snapshots stay on the grid that runs from time 0, and those
-          before `warm_up` are simply dropped. Frame times are then the same ones you
-          would get with no warm-up at all, which keeps them round numbers when
-          `warm_up` is not a multiple of `every_x_time_units`. This matches the
-          longstanding workaround of filtering the reshaped frame by `snapshot_time`,
-          except that a snapshot falling exactly on `warm_up` is kept rather than
-          dropped.
-
-        The two produce identical grids whenever `warm_up` is a multiple of
-        `every_x_time_units`.
-
-    Returns
-    -------
-    DataFrame
-        A reshaped DataFrame containing snapshots of entity positions at regular time intervals,
-        sorted by minute and event.
-
-    Notes
-    -----
-    - **This function animates a single replication only.** An event log containing more
-      than one run is rejected with a `ValueError`, because the runs would otherwise be
-      blended together into an animation representing no run of your model. Filter your
-      log first, e.g. `event_log[event_log["run"] == 1]`.
-    - The function creates snapshots of entity positions at specified time intervals.
-    - It handles entities who are present in the system at each snapshot time.
-    - Entities are ranked within each event based on their arrival order.
-    - A maximum number of patients per event can be set to limit the number of entities who will be
-      displayed on screen within any one event type at a time. This is `step_snapshot_max`,
-      optionally overridden per event by `step_snapshot_max_overrides`.
-    - This function assumes entities only exist in one place/queue at a time. Simulations where this
-      assumption does not hold may display unexpected behaviour.
-    - An 'exit' event is added for each entity at the end of their journey.
-    - The function uses memory management techniques (del and gc.collect()) to handle large datasets.
-    - Includes a `hidden_run_before` column: for each row, the number of consecutive
-      snapshots immediately before it where the entity was present but hidden by
-      `step_snapshot_max`. `0` for a genuine new arrival and for ordinary continuous
-      movement; positive only where an entity re-emerges as an individually-drawn icon
-      after being capped out. Consumed by `generate_animation_df`'s
-      `step_snapshot_reveal_pop_in`.
-    - **To skip a warm-up period, use `warm_up` rather than filtering the event log.**
-      Presence at each snapshot is derived from arrival and departure rows, so a log
-      truncated with something like `event_log[event_log["time"] >= warm_up]` has lost
-      the arrival row of everyone who was already in the system, and those entities are
-      then absent from every frame. A warning is raised if the log looks truncated this
-      way, but `warm_up` avoids the problem entirely.
-
-    TODO
-    ----
-    - Add behavior for when limit_duration is None.
-    - Implement pathway order and precedence columns.
-    - Fix the automatic exit at the end of the simulation run for all entities.
-    """
-    # Accept an EventLogger / TrialLogger in place of a DataFrame; `run_number`
-    # picks one replication out of a TrialLogger.
-    event_log = _coerce_event_log(event_log, run_number=run_number)
-
-    # Reject multi-replication logs before doing any work. Both checks run: the run
-    # column catches a log whose entity IDs happen to be unique across runs, and the
-    # duplicate-arrival check catches a log whose run column is named something we do
-    # not recognise, or absent entirely.
-    _check_single_run(event_log, run_col_name=run_col_name, frame_arg="event_log")
-    _check_one_arrival_per_entity(
-        event_log,
-        entity_col_name=entity_col_name,
-        event_type_col_name=event_type_col_name,
-        event_col_name=event_col_name,
-        pathway_col_name=pathway_col_name,
-        frame_arg="event_log",
-    )
-
-    # Resolve the per-event snapshot caps once, up front. `caps` is a plain dict of
-    # event name -> cap; any event not in it falls back to the scalar `step_snapshot_max`
-    # inside the loop below.
-    caps = _resolve_step_snapshot_overrides(
-        step_snapshot_max_overrides,
-        valid_events=event_log[event_col_name].unique(),
-    )
-
-    # Begin logic
     entity_dfs = []
-
-    if save_intermediate_outputs is not False:
-        if isinstance(save_intermediate_outputs, str):
-            extra_path = save_intermediate_outputs
-        else:
-            extra_path = ""
-
-    # First, we convert our event log from a long format (one row per event) to a wide format
-    # By using the entity ID and the event type as the index, we will obtain a dataframe where
-    # the arrival time and departure time for an individual are side-by-side, allowing us to more
-    # easily filter for entities that meet arrival/departure time criteria and get their IDs, which
-    # we can then use for later filtering
-
-    # If a pathway column is provided, make this part of the index
-    # (note - this is a hang over from the early development of the package, and it is likely
-    # to be removed as a behaviour at a later date as the concept of 'pathways' was tied up in
-    # some specific use cases and isn't really necessary for things to function)
-    if pathway_col_name is not None:
-        pivoted_log = (
-            event_log[event_log[event_type_col_name] == "arrival_departure"]
-            .pivot_table(
-                values=time_col_name,
-                index=[entity_col_name, event_type_col_name, pathway_col_name],
-                columns=event_col_name,
-            )
-            .reset_index()
-            .copy()
-        )
-
-    # If no pathway column is provided, index is just the entity ID and the event type
-    # This is expected to be the code actually used in most cases
-    else:
-        pivoted_log = (
-            event_log[event_log[event_type_col_name] == "arrival_departure"]
-            .pivot_table(
-                values=time_col_name,
-                index=[entity_col_name, event_type_col_name],
-                columns=event_col_name,
-            )
-            .reset_index()
-            .copy()
-        )
-
-    # The pivot above turns the 'arrival' and 'depart' event names into columns. If the
-    # log contains no arrival_departure rows at all we cannot work out who is present at
-    # any given moment, so say so rather than silently animating nothing.
-    if "arrival" not in pivoted_log.columns:
-        raise ValueError(
-            f"No 'arrival' events were found in the event log. `reshape_for_animations` "
-            f"identifies who is present at each snapshot using rows where "
-            f"`{event_type_col_name}` is 'arrival_departure' and `{event_col_name}` is "
-            f"'arrival' or 'depart'. Check that your event log contains these, and that "
-            f"the `event_type_col_name` and `event_col_name` arguments match your columns."
-        )
-
-    # If nobody has departed - a truncated run, or a model whose entities never leave -
-    # there is no 'depart' column to compare against. Treat every entity as still in the
-    # system, which is what an absent departure means.
-    if "depart" not in pivoted_log.columns:
-        pivoted_log["depart"] = np.nan
-
-    # Presence is decided further down by `pivoted_log["arrival"] <= time_unit`, and
-    # `NaN <= t` is False, so an entity with no arrival row is silently absent from
-    # every frame however many other events it has. The usual cause is a log truncated
-    # by time to discard a warm-up period, which strips the arrival rows of everyone
-    # already in the system - exactly the entities the modeller is trying to look at.
-    _warn_on_entities_without_an_arrival(
-        event_log,
-        pivoted_log,
-        entity_col_name=entity_col_name,
-        event_col_name=event_col_name,
-    )
-
-    # Add in behaviour for if limit_duration is None (which strictly speaking it shouldn't be,
-    # but should improve behaviour if users try to do this)
-    if limit_duration is None:
-        limit_duration = int(round(event_log[time_col_name].max(), 0))
-        warnings.warn(
-            f"`None` was provided for the limit_duration argument."
-            f"This is not an officially supported input, so has been set to {limit_duration}.",
-            UserWarning,
-            stacklevel=3,
-        )
-
-    if warm_up < 0:
-        raise ValueError(
-            f"`warm_up` must not be negative, but {warm_up} was passed. It is the "
-            f"time at which the animation begins, measured from the start of the run."
-        )
-
-    if warm_up > limit_duration:
-        raise ValueError(
-            f"`warm_up` ({warm_up}) is after `limit_duration` ({limit_duration}), "
-            f"so the animation window is empty and no frames can be produced. These "
-            f"bound the window between them: the animation runs from `warm_up` to "
-            f"`limit_duration`."
-        )
-
-    # Which point the snapshot grid counts from. Anchoring on `warm_up` puts the first
-    # frame exactly on the boundary; anchoring on the start of the run keeps the frame
-    # times a caller would have got without a warm-up, and simply drops the early ones.
-    # The two coincide whenever `warm_up` is a multiple of `every_x_time_units`.
-    if snapshot_alignment == "warm_up":
-        grid_origin = warm_up
-    elif snapshot_alignment == "run_start":
-        grid_origin = 0
-    else:
-        raise ValueError(
-            f"Invalid snapshot_alignment option provided: '{snapshot_alignment}'. "
-            f"Valid options are: 'warm_up' (snapshots start exactly at `warm_up`) and "
-            f"'run_start' (snapshots stay on the grid running from time 0, and those "
-            f"before `warm_up` are dropped)."
-        )
 
     ################################################################################
     # Iterate through every matching minute
@@ -601,14 +332,574 @@ def reshape_for_animations(
                 empty_df = pd.DataFrame([{"snapshot_time": time_unit}])
                 entity_dfs.append(empty_df)
 
+    # Join together all entity dfs - so the dataframe created per time snapshot - are put into
+    # one large dataframe
+    full_entity_df = (pd.concat(entity_dfs, ignore_index=True)).reset_index(drop=True)
+
+    return full_entity_df
+
+
+# Upper bound on the (entity, snapshot) pairs the numpy snapshot engine holds in memory
+# at once. Snapshots are processed in blocks no bigger than this (a single snapshot is
+# never split), which keeps the temporary arrays small enough for Pyodide's limited
+# heap on long, finely-spaced runs. Read at call time, so tests can lower it to force
+# many small blocks.
+_RESHAPE_CHUNK_PAIRS = 100_000
+
+
+def _pair_keys(entity, snapshot, n_snapshots):
+    """Fold (entity code, snapshot position) into one int64 key, entity-major.
+
+    `snapshot` runs from 0 to `n_snapshots` inclusive, hence the `+ 1`. The cast
+    comes first because `np.intp` - what `factorize` and `searchsorted` return - is
+    only 32 bits wide under Pyodide, where the product would overflow.
+    """
+    return np.asarray(entity, dtype=np.int64) * (n_snapshots + 1) + np.asarray(
+        snapshot, dtype=np.int64
+    )
+
+
+def _snapshot_rows_numpy(
+    event_log,
+    pivoted_log,
+    caps,
+    *,
+    warm_up,
+    limit_duration,
+    every_x_time_units,
+    grid_origin,
+    step_snapshot_max,
+    time_col_name,
+    entity_col_name,
+    event_type_col_name,
+    event_col_name,
+):
+    """Vectorised twin of `_snapshot_rows_pandas` (`engine="numpy"`).
+
+    Returns the same frame as the pandas loop: the same rows in the same order, the
+    same columns, dtypes and index. Where the pandas loop re-filters, re-sorts and
+    re-groups the whole log once per snapshot, this works out every (entity, snapshot)
+    pair at once with `searchsorted`, then ranks and caps with `lexsort`.
+    """
+    # The loop's own expression, so the grid is the same one (including whichever
+    # quirks it has for a `warm_up` that is not on the grid).
+    grid = np.array(
+        [
+            t
+            for t in range(warm_up, limit_duration + every_x_time_units)
+            if (t - grid_origin) % every_x_time_units == 0
+        ],
+        dtype=np.int64,
+    )
+    n_grid = len(grid)
+
+    # Who is present when. An entity is present at snapshot `g` if it arrived at or
+    # before `grid[g]` and has not departed before it (or never departs). Both bounds
+    # are positions on the grid, so each entity is a half-open run `lo <= g < hi`.
+    entity_codes, entity_uniques = pd.factorize(event_log[entity_col_name])
+    entity_codes = entity_codes.astype(np.int64)
+    pivot_entity = pd.Index(entity_uniques).get_indexer(pivoted_log[entity_col_name])
+    arrival = pivoted_log["arrival"].to_numpy(dtype="float64", na_value=np.nan)
+    depart = pivoted_log["depart"].to_numpy(dtype="float64", na_value=np.nan)
+    lo = np.searchsorted(grid, arrival, side="left")
+    hi = np.where(np.isnan(depart), n_grid, np.searchsorted(grid, depart, side="right"))
+    present = (pivot_entity >= 0) & ~np.isnan(arrival) & (lo < hi)
+    pivot_entity = pivot_entity[present].astype(np.int64)
+    lo = lo[present].astype(np.int64)
+    hi = hi[present].astype(np.int64)
+
+    # How many entities are present at each snapshot. No-one present means a
+    # placeholder row. (`np.bincount` and `np.repeat` insist on `np.intp`, which is
+    # narrower than int64 under Pyodide, so the arguments are cast to it - the
+    # values are positions on the grid, far below the limit.)
+    per_snapshot = np.cumsum(
+        np.bincount(lo.astype(np.intp), minlength=n_grid + 1)
+        - np.bincount(hi.astype(np.intp), minlength=n_grid + 1)
+    )[:n_grid]
+    has_entities = per_snapshot > 0
+
+    if not has_entities.any():
+        return pd.DataFrame({"snapshot_time": grid})
+
+    # As in the pandas loop, the index is only reset once someone is present.
+    log = event_log.reset_index(drop=False)
+    n_rows = len(log)
+
+    time_values = log[time_col_name].to_numpy(dtype="float64", na_value=np.nan)
+    index_codes = pd.factorize(log["index"], sort=True)[0].astype(np.int64)
+    usable = np.flatnonzero(~np.isnan(time_values) & (entity_codes >= 0))
+
+    # The pandas loop sorts each snapshot's rows by (time, index label); the sort is
+    # stable, so remaining ties keep their row order. `lexsort` is stable too.
+    row_order = usable[np.lexsort((index_codes[usable], time_values[usable]))]
+    row_position = np.empty(n_rows, dtype=np.int64)
+    row_position[row_order] = np.arange(len(row_order), dtype=np.int64)
+
+    # Each entity's rows in that order, keyed by the first snapshot that includes
+    # them. The most recent event of an entity at snapshot `g` is then the last row
+    # whose key is no greater than the entity's own `g` key.
+    by_entity = row_order[np.argsort(entity_codes[row_order], kind="stable")]
+    row_keys = _pair_keys(
+        entity_codes[by_entity],
+        np.searchsorted(grid, time_values[by_entity], side="left"),
+        n_grid,
+    )
+
+    event_codes, event_uniques = pd.factorize(log[event_col_name])
+    event_codes = event_codes.astype(np.int64)
+    # The cap per event code. The extra last slot is what code -1 (a missing event)
+    # indexes, so those rows get the scalar cap, as `.map(caps).fillna(...)` does.
+    event_cap = np.array(
+        [caps.get(e, step_snapshot_max) for e in event_uniques] + [step_snapshot_max],
+        dtype=np.float64,
+    )
+    is_excluded = (
+        log[event_type_col_name].isin(["resource_use", "resource_use_end"]).to_numpy()
+    )
+
+    # Whole blocks of snapshots, each holding at most `_RESHAPE_CHUNK_PAIRS` pairs.
+    max_pairs = max(1, _RESHAPE_CHUNK_PAIRS)
+    blocks, start, held = [], 0, 0
+    for g, count in enumerate(per_snapshot.tolist()):
+        if held and held + count > max_pairs:
+            blocks.append((start, g))
+            start, held = g, 0
+        held += count
+    blocks.append((start, n_grid))
+
+    kept_rows, kept_snapshots, kept_rank, kept_max = [], [], [], []
+    for g0, g1 in blocks:
+        first = np.maximum(lo, g0)
+        counts = np.maximum(np.minimum(hi, g1) - first, 0)
+        total = int(counts.sum())
+        if total == 0 or row_keys.size == 0:
+            continue
+
+        # Expand each entity's run of snapshots into (entity, snapshot) pairs. An
+        # entity can only appear twice by being on two pathways, which makes the
+        # reshape raise further down (`handoff__err_entity_on_two_pathways` in the
+        # test corpus), so there is nothing to de-duplicate here.
+        owner = np.repeat(
+            np.arange(len(counts), dtype=np.int64), counts.astype(np.intp)
+        )
+        offset = np.arange(total, dtype=np.int64) - (np.cumsum(counts) - counts)[owner]
+        pair_entity = pivot_entity[owner]
+        pair_snapshot = first[owner] + offset
+        pair_keys = _pair_keys(pair_entity, pair_snapshot, n_grid)
+
+        found = np.searchsorted(row_keys, pair_keys, side="right") - 1
+        found_clipped = np.maximum(found, 0)
+        has_row = (found >= 0) & (entity_codes[by_entity[found_clipped]] == pair_entity)
+        rows = by_entity[found_clipped[has_row]]
+        snapshots = pair_snapshot[has_row]
+        if rows.size == 0:
+            continue
+
+        # Rank within each (snapshot, event) by index label, then by order of
+        # appearance - `rank(method="first")` on the "index" column.
+        events = event_codes[rows]
+        by_rank = np.lexsort((row_position[rows], index_codes[rows], events, snapshots))
+        s_snapshot, s_event = snapshots[by_rank], events[by_rank]
+        new_group = np.ones(len(by_rank), dtype=bool)
+        new_group[1:] = (s_snapshot[1:] != s_snapshot[:-1]) | (
+            s_event[1:] != s_event[:-1]
+        )
+        group_start = np.flatnonzero(new_group)
+        group_id = np.cumsum(new_group) - 1
+        group_size = np.diff(np.append(group_start, len(by_rank)))
+        sorted_rank = (np.arange(len(by_rank)) - group_start[group_id] + 1).astype(
+            np.float64
+        )
+        sorted_max = group_size[group_id].astype(np.float64)
+        # A row with no event is in no group: NaN rank and NaN max.
+        sorted_rank[s_event < 0] = np.nan
+        sorted_max[s_event < 0] = np.nan
+        rank = np.empty(len(rows), dtype=np.float64)
+        maximum = np.empty(len(rows), dtype=np.float64)
+        rank[by_rank] = sorted_rank
+        maximum[by_rank] = sorted_max
+
+        # Keep up to one row past the cap (that one becomes the "+ N more" row);
+        # resource rows are never capped.
+        cap = event_cap[events]
+        keep = np.flatnonzero(is_excluded[rows] | (rank <= cap + 1))
+        in_order = keep[np.lexsort((row_position[rows[keep]], snapshots[keep]))]
+        kept_rows.append(rows[in_order])
+        kept_snapshots.append(snapshots[in_order])
+        kept_rank.append(rank[in_order])
+        kept_max.append(maximum[in_order])
+
+    rows = np.concatenate(kept_rows)
+    snapshots = np.concatenate(kept_snapshots)
+    rank = np.concatenate(kept_rank)
+    maximum = np.concatenate(kept_max)
+
+    body = log.take(rows).reset_index(drop=True)
+    body["rank"] = rank
+    body["max"] = maximum
+    # Only the boundary row of a capped event says how many more there are.
+    boundary = ~is_excluded[rows] & (rank == event_cap[event_codes[rows]] + 1)
+    if "additional" not in body.columns:
+        body["additional"] = np.nan
+    body.loc[boundary, "additional"] = (maximum - rank)[boundary]
+    body = body.drop(columns="max", errors="ignore")
+    body["snapshot_time"] = grid[snapshots]
+
+    if has_entities.all():
+        return body
+
+    # A snapshot with no-one present still gets a row, so that the frames do not skip.
+    # These rows are what turn integer columns into floats. Concatenation orders the
+    # columns by first appearance, so the order of the pieces follows snapshot 0.
+    placeholders = pd.DataFrame({"snapshot_time": grid[~has_entities]})
+    pieces = [body, placeholders] if has_entities[0] else [placeholders, body]
+    return (
+        pd.concat(pieces, ignore_index=True)
+        .sort_values("snapshot_time", kind="stable")
+        .reset_index(drop=True)
+    )
+
+
+@_enforce_int_params(
+    ["every_x_time_units", "limit_duration", "step_snapshot_max", "warm_up"],
+    allow_none=["limit_duration"],
+)
+def reshape_for_animations(
+    event_log: pd.DataFrame,
+    every_x_time_units: int = 10,
+    limit_duration: int | None = 10 * 60 * 24,
+    step_snapshot_max: int = 60,
+    step_snapshot_max_overrides: dict | None = None,
+    time_col_name: str = "time",
+    entity_col_name: str = "entity_id",
+    event_type_col_name: str = "event_type",
+    event_col_name: str = "event",
+    pathway_col_name: str | None = None,
+    debug_mode: bool = False,
+    save_intermediate_outputs: bool | str | None = False,
+    run_number: int | None = None,
+    run_col_name: str | None = "auto",
+    warm_up: int = 0,
+    snapshot_alignment: SnapshotAlignment = "warm_up",
+    engine: ReshapeEngine = "numpy",
+) -> pd.DataFrame:
+    """
+    Reshape event log data for animation purposes.
+
+    This function processes an event log to create a series of snapshots at regular time intervals,
+    suitable for creating animations of patient flow through a system.
+
+    Parameters
+    ----------
+    event_log : pd.DataFrame, EventLogger, or TrialLogger
+        The input event log containing entity events and timestamps in the form of a number of time
+        units since the simulation began. A `vidigi.logging.EventLogger` or
+        `TrialLogger` may be passed directly, in which case its `.to_dataframe()`
+        is called for you.
+    every_x_time_units : int, optional
+        The time interval between snapshots in preferred time units (default is 10).
+    limit_duration : int, optional
+        The time at which the animation stops, in preferred time units (default is 10
+        days). Together with `warm_up` this defines the animation window, which runs
+        from `warm_up` to `limit_duration`.
+    step_snapshot_max : int, optional
+        The maximum number of entities to include in each snapshot for each event (default is 60).
+        Acts as the fallback for any event not named in `step_snapshot_max_overrides`.
+    step_snapshot_max_overrides : dict, optional
+        A mapping of event name to a per-event `step_snapshot_max`, e.g.
+        ``{"waiting_for_bed": 250}``. Any event not listed uses the scalar
+        `step_snapshot_max`. Default `None` (every event uses `step_snapshot_max`).
+        A key that matches no event in the log raises a warning.
+    time_col_name : str, default="time"
+        Name of the column in `event_log` that contains the timestamp of each event.
+        Timestamps should represent the number of time units since the simulation began.
+    entity_col_name : str, default="entity_id"
+        Name of the column in `event_log` that contains the unique identifier for each entity
+        (e.g., "entity_id", "entity", "patient", "patient_id", "customer", "ID").
+    event_type_col_name : str, default="event_type"
+        Name of the column in `event_log` that specifies the category of the event.
+        Supported event types include 'arrival_departure', 'resource_use',
+        'resource_use_end', and 'queue'.
+    event_col_name : str, default="event"
+        Name of the column in `event_log` that specifies the actual event that occurred.
+    pathway_col_name : str, optional, default=None
+        Name of the column in `event_log` that identifies the specific pathway or
+        process flow the entity is following. If `None`, it is assumed that pathway
+        information is not present.
+    debug_mode : bool, optional
+        If True, print debug information during processing (default is False).
+    save_intermediate_outputs: bool or str, optional
+        For debugging purposes.
+        If True or a string, output a series of csvs with intermediate transformed dataframes.
+        If a string is passed, this will be interpreted as the path to prefix the dataframes with.
+        Default is False.
+    run_number : int, optional
+        Selects a single replication from a `TrialLogger` passed as `event_log`.
+        Only valid with a `TrialLogger`: passing it alongside a DataFrame or an
+        `EventLogger` raises `ValueError`, as does passing a multi-run `TrialLogger`
+        without it.
+    run_col_name : str or None, optional
+        Name of the column identifying which simulation run (replication) each row
+        belongs to, used to reject event logs containing more than one replication.
+        Default is "auto", which looks for a column named (case-insensitively) one of
+        'run', 'run_number', 'replication', 'rep' or 'run_id'. Pass an explicit column
+        name to override the search, or `None` to disable the check.
+    warm_up : int, optional
+        The time at which the animation starts, in preferred time units (default is 0,
+        the beginning of the run). Snapshots then run up to `limit_duration`, spaced
+        `every_x_time_units` apart; `snapshot_alignment` controls exactly where that
+        grid falls.
+
+        This is how to discard a warm-up period. Pass the **whole** event log and set
+        `warm_up` to the end of your warm-up; do not filter the log by time first.
+        Filtering removes the 'arrival' rows of every entity that arrived during the
+        warm-up, and since this function works out who is present from arrival and
+        departure rows, those entities then vanish from every frame - including ones
+        still queuing. `warm_up` trims the window while leaving that history intact.
+    snapshot_alignment : {"warm_up", "run_start"}, optional
+        Which point the snapshot grid counts from when `warm_up` is non-zero. Ignored
+        when `warm_up` is 0, as the two are then identical.
+
+        - "warm_up" (default): snapshots are taken at `warm_up`,
+          `warm_up + every_x_time_units`, and so on, so the first frame lands exactly
+          on the boundary and shows the state of the system as the warm-up ends.
+        - "run_start": snapshots stay on the grid that runs from time 0, and those
+          before `warm_up` are simply dropped. Frame times are then the same ones you
+          would get with no warm-up at all, which keeps them round numbers when
+          `warm_up` is not a multiple of `every_x_time_units`. This matches the
+          longstanding workaround of filtering the reshaped frame by `snapshot_time`,
+          except that a snapshot falling exactly on `warm_up` is kept rather than
+          dropped.
+
+        The two produce identical grids whenever `warm_up` is a multiple of
+        `every_x_time_units`.
+    engine : {"numpy", "pandas"}, optional
+        How the snapshots are built (matching is case-insensitive). Both return
+        identical output; the difference is speed.
+
+        - "numpy" (default): works out every entity's position at every snapshot in
+          one vectorised pass.
+        - "pandas": the original implementation, which re-filters, re-sorts and
+          re-groups the event log once per snapshot, so is slower the more snapshots
+          there are. Kept as a reference, and as a fallback.
+
+    Returns
+    -------
+    DataFrame
+        A reshaped DataFrame containing snapshots of entity positions at regular time intervals,
+        sorted by minute and event.
+
+    Notes
+    -----
+    - **This function animates a single replication only.** An event log containing more
+      than one run is rejected with a `ValueError`, because the runs would otherwise be
+      blended together into an animation representing no run of your model. Filter your
+      log first, e.g. `event_log[event_log["run"] == 1]`.
+    - The function creates snapshots of entity positions at specified time intervals.
+    - It handles entities who are present in the system at each snapshot time.
+    - Entities are ranked within each event based on their arrival order.
+    - A maximum number of patients per event can be set to limit the number of entities who will be
+      displayed on screen within any one event type at a time. This is `step_snapshot_max`,
+      optionally overridden per event by `step_snapshot_max_overrides`.
+    - This function assumes entities only exist in one place/queue at a time. Simulations where this
+      assumption does not hold may display unexpected behaviour.
+    - An 'exit' event is added for each entity at the end of their journey.
+    - Intermediate frames are deleted as soon as they are no longer needed, to limit memory use.
+    - Includes a `hidden_run_before` column: for each row, the number of consecutive
+      snapshots immediately before it where the entity was present but hidden by
+      `step_snapshot_max`. `0` for a genuine new arrival and for ordinary continuous
+      movement; positive only where an entity re-emerges as an individually-drawn icon
+      after being capped out. Consumed by `generate_animation_df`'s
+      `step_snapshot_reveal_pop_in`.
+    - **To skip a warm-up period, use `warm_up` rather than filtering the event log.**
+      Presence at each snapshot is derived from arrival and departure rows, so a log
+      truncated with something like `event_log[event_log["time"] >= warm_up]` has lost
+      the arrival row of everyone who was already in the system, and those entities are
+      then absent from every frame. A warning is raised if the log looks truncated this
+      way, but `warm_up` avoids the problem entirely.
+
+    TODO
+    ----
+    - Add behavior for when limit_duration is None.
+    - Implement pathway order and precedence columns.
+    - Fix the automatic exit at the end of the simulation run for all entities.
+    """
+    # Validate the engine before doing any work.
+    if not isinstance(engine, str) or engine.lower() not in get_args(ReshapeEngine):
+        raise ValueError(
+            f"Invalid engine passed: '{engine}'. Options are: 'numpy' (the default) "
+            f"or 'pandas' (the original, slower implementation). Matching is "
+            f"case-insensitive."
+        )
+    engine = engine.lower()
+
+    # Accept an EventLogger / TrialLogger in place of a DataFrame; `run_number`
+    # picks one replication out of a TrialLogger.
+    event_log = _coerce_event_log(event_log, run_number=run_number)
+
+    # Reject multi-replication logs before doing any work. Both checks run: the run
+    # column catches a log whose entity IDs happen to be unique across runs, and the
+    # duplicate-arrival check catches a log whose run column is named something we do
+    # not recognise, or absent entirely.
+    _check_single_run(event_log, run_col_name=run_col_name, frame_arg="event_log")
+    _check_one_arrival_per_entity(
+        event_log,
+        entity_col_name=entity_col_name,
+        event_type_col_name=event_type_col_name,
+        event_col_name=event_col_name,
+        pathway_col_name=pathway_col_name,
+        frame_arg="event_log",
+    )
+
+    # Resolve the per-event snapshot caps once, up front. `caps` is a plain dict of
+    # event name -> cap; any event not in it falls back to the scalar `step_snapshot_max`
+    # inside the loop below.
+    caps = _resolve_step_snapshot_overrides(
+        step_snapshot_max_overrides,
+        valid_events=event_log[event_col_name].unique(),
+    )
+
+    # Begin logic
+
+    if save_intermediate_outputs is not False:
+        if isinstance(save_intermediate_outputs, str):
+            extra_path = save_intermediate_outputs
+        else:
+            extra_path = ""
+
+    # First, we convert our event log from a long format (one row per event) to a wide format
+    # By using the entity ID and the event type as the index, we will obtain a dataframe where
+    # the arrival time and departure time for an individual are side-by-side, allowing us to more
+    # easily filter for entities that meet arrival/departure time criteria and get their IDs, which
+    # we can then use for later filtering
+
+    # If a pathway column is provided, make this part of the index
+    # (note - this is a hang over from the early development of the package, and it is likely
+    # to be removed as a behaviour at a later date as the concept of 'pathways' was tied up in
+    # some specific use cases and isn't really necessary for things to function)
+    if pathway_col_name is not None:
+        pivoted_log = (
+            event_log[event_log[event_type_col_name] == "arrival_departure"]
+            .pivot_table(
+                values=time_col_name,
+                index=[entity_col_name, event_type_col_name, pathway_col_name],
+                columns=event_col_name,
+            )
+            .reset_index()
+            .copy()
+        )
+
+    # If no pathway column is provided, index is just the entity ID and the event type
+    # This is expected to be the code actually used in most cases
+    else:
+        pivoted_log = (
+            event_log[event_log[event_type_col_name] == "arrival_departure"]
+            .pivot_table(
+                values=time_col_name,
+                index=[entity_col_name, event_type_col_name],
+                columns=event_col_name,
+            )
+            .reset_index()
+            .copy()
+        )
+
+    # The pivot above turns the 'arrival' and 'depart' event names into columns. If the
+    # log contains no arrival_departure rows at all we cannot work out who is present at
+    # any given moment, so say so rather than silently animating nothing.
+    if "arrival" not in pivoted_log.columns:
+        raise ValueError(
+            f"No 'arrival' events were found in the event log. `reshape_for_animations` "
+            f"identifies who is present at each snapshot using rows where "
+            f"`{event_type_col_name}` is 'arrival_departure' and `{event_col_name}` is "
+            f"'arrival' or 'depart'. Check that your event log contains these, and that "
+            f"the `event_type_col_name` and `event_col_name` arguments match your columns."
+        )
+
+    # If nobody has departed - a truncated run, or a model whose entities never leave -
+    # there is no 'depart' column to compare against. Treat every entity as still in the
+    # system, which is what an absent departure means.
+    if "depart" not in pivoted_log.columns:
+        pivoted_log["depart"] = np.nan
+
+    # Presence is decided further down by `pivoted_log["arrival"] <= time_unit`, and
+    # `NaN <= t` is False, so an entity with no arrival row is silently absent from
+    # every frame however many other events it has. The usual cause is a log truncated
+    # by time to discard a warm-up period, which strips the arrival rows of everyone
+    # already in the system - exactly the entities the modeller is trying to look at.
+    _warn_on_entities_without_an_arrival(
+        event_log,
+        pivoted_log,
+        entity_col_name=entity_col_name,
+        event_col_name=event_col_name,
+    )
+
+    # Add in behaviour for if limit_duration is None (which strictly speaking it shouldn't be,
+    # but should improve behaviour if users try to do this)
+    if limit_duration is None:
+        limit_duration = int(round(event_log[time_col_name].max(), 0))
+        warnings.warn(
+            f"`None` was provided for the limit_duration argument."
+            f"This is not an officially supported input, so has been set to {limit_duration}.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+    if warm_up < 0:
+        raise ValueError(
+            f"`warm_up` must not be negative, but {warm_up} was passed. It is the "
+            f"time at which the animation begins, measured from the start of the run."
+        )
+
+    if warm_up > limit_duration:
+        raise ValueError(
+            f"`warm_up` ({warm_up}) is after `limit_duration` ({limit_duration}), "
+            f"so the animation window is empty and no frames can be produced. These "
+            f"bound the window between them: the animation runs from `warm_up` to "
+            f"`limit_duration`."
+        )
+
+    # Which point the snapshot grid counts from. Anchoring on `warm_up` puts the first
+    # frame exactly on the boundary; anchoring on the start of the run keeps the frame
+    # times a caller would have got without a warm-up, and simply drops the early ones.
+    # The two coincide whenever `warm_up` is a multiple of `every_x_time_units`.
+    if snapshot_alignment == "warm_up":
+        grid_origin = warm_up
+    elif snapshot_alignment == "run_start":
+        grid_origin = 0
+    else:
+        raise ValueError(
+            f"Invalid snapshot_alignment option provided: '{snapshot_alignment}'. "
+            f"Valid options are: 'warm_up' (snapshots start exactly at `warm_up`) and "
+            f"'run_start' (snapshots stay on the grid running from time 0, and those "
+            f"before `warm_up` are dropped)."
+        )
+
+    # Snapshot rows: for every snapshot time, the most recent event of each entity
+    # present at that moment, ranked and capped. Two interchangeable implementations.
+    snapshot_kwargs = dict(
+        warm_up=warm_up,
+        limit_duration=limit_duration,
+        every_x_time_units=every_x_time_units,
+        grid_origin=grid_origin,
+        step_snapshot_max=step_snapshot_max,
+        time_col_name=time_col_name,
+        entity_col_name=entity_col_name,
+        event_type_col_name=event_type_col_name,
+        event_col_name=event_col_name,
+    )
+    if engine == "pandas":
+        full_entity_df = _snapshot_rows_pandas(
+            event_log, pivoted_log, caps, **snapshot_kwargs
+        )
+    else:
+        full_entity_df = _snapshot_rows_numpy(
+            event_log, pivoted_log, caps, **snapshot_kwargs
+        )
+
     if debug_mode:
         print(
             f"Iteration through time-unit-by-time-unit logs complete {time.strftime('%H:%M:%S', time.localtime())}"
         )
-
-    # Join together all entity dfs - so the dataframe created per time snapshot - are put into
-    # one large dataframe
-    full_entity_df = (pd.concat(entity_dfs, ignore_index=True)).reset_index(drop=True)
 
     # For each surviving row, how many *consecutive* snapshots immediately before it
     # was this entity present (per `arrival`/`depart`) but dropped by the
@@ -678,11 +969,6 @@ def reshape_for_animations(
             path_or_buf=f"{extra_path}_2_full_entity_df.csv", index=True
         )
 
-    # We no longer need to keep the individual dataframes in that list, so get rid of them
-    # to free up memory asap
-    del entity_dfs
-    gc.collect()
-
     # Add a final exit step for each entity
 
     # This is helpful as it ensures all entities are visually seen to exit rather than
@@ -724,7 +1010,6 @@ def reshape_for_animations(
     # We no longer need this dataframe as we have concatenated it to our main dataframe, so
     # delete it and clear up the memory it was using asap
     del final_step
-    gc.collect()
 
     return (
         full_entity_df.sort_values(["snapshot_time", event_col_name])

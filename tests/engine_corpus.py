@@ -620,9 +620,9 @@ def reshape_chunk_pairs(pairs: int):
     pairs at a time.
 
     The engine processes the snapshot grid in chunks to bound memory (important
-    in Pyodide). With the real chunk size - about two million pairs - none of the
-    corpus is large enough to need more than one chunk, so the chunk boundaries
-    would never be exercised. Running the corpus with this set to 1, 3 or 17
+    in Pyodide). With the real chunk size - a hundred thousand pairs - none of
+    the corpus is large enough to need more than one chunk, so the chunk
+    boundaries would never be exercised. Running the corpus with this set to 1, 3 or 17
     forces many chunks, and the output must not change.
 
     Patches ``vidigi.prep._RESHAPE_CHUNK_PAIRS`` and raises ``AttributeError`` if
