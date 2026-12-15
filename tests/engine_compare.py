@@ -16,13 +16,22 @@ What "the same" means here:
   has properties assigned afterwards appends them, so the serialised text can
   differ in key order with no effect on what is drawn.
 - **Errors** - the same exception type and message.
-- **Warnings** - the same categories and messages, in the same order.
+- **Warnings** - the same categories, messages and source files, in the same
+  order. The file is recorded so a change to ``stacklevel`` (which moves a
+  warning from pointing at the caller to pointing at vidigi) is noticed.
+- **Inputs** - a function must leave the frames it was given as it found them
+  (``inputs_modified``), and, where pandas could otherwise make that a hazard,
+  must not return arrays that share memory with them (``output_shares_input_memory``).
+  Neither is required to be false - 2.0.0's ``generate_animation_df`` rewrites
+  its input in place - only to be *the same* as the code being compared against.
 """
 
 from __future__ import annotations
 
 import base64
+import copy
 import math
+import os
 import warnings
 
 import numpy as np
@@ -35,25 +44,68 @@ def call(fn, *args, **kwargs) -> dict:
     """Run ``fn`` and record what happened, so an error is an outcome to compare
     rather than something that stops the run.
 
-    Returns ``{"kind": "ok", "value": ..., "warnings": [...]}`` or
-    ``{"kind": "error", "type": ..., "message": ..., "warnings": [...]}``.
+    Returns ``{"kind": "ok", "value": ..., ...}`` or ``{"kind": "error", "type":
+    ..., "message": ..., ...}``, and in both cases:
+
+    - ``warnings``: ``(category, message, file)`` for each warning, in order;
+    - ``inputs_modified``: positions of the DataFrame arguments the call changed;
+    - ``output_shares_input_memory``: whether the returned DataFrame holds arrays
+      that are views of an argument's (always ``False`` under copy-on-write,
+      where sharing is by design and safe).
     """
+    frames = [(i, a) for i, a in enumerate(args) if isinstance(a, pd.DataFrame)]
+    before = [
+        (frame.copy(deep=True), copy.deepcopy(frame.attrs)) for _, frame in frames
+    ]
+
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         try:
             value = fn(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001 - the point is to record it
-            return {
+            outcome = {
                 "kind": "error",
                 "type": type(exc).__name__,
                 "message": str(exc),
-                "warnings": _warning_summary(caught),
             }
-    return {"kind": "ok", "value": value, "warnings": _warning_summary(caught)}
+        else:
+            outcome = {"kind": "ok", "value": value}
+
+    outcome["warnings"] = _warning_summary(caught)
+    outcome["inputs_modified"] = [
+        i
+        for (i, frame), (snapshot, attrs) in zip(frames, before)
+        if diff_frames(snapshot, frame) or attrs != frame.attrs
+    ]
+    outcome["output_shares_input_memory"] = outcome["kind"] == "ok" and _shares_memory(
+        outcome["value"], [frame for _, frame in frames]
+    )
+    return outcome
 
 
-def _warning_summary(caught) -> list[tuple[str, str]]:
-    return [(w.category.__name__, str(w.message)) for w in caught]
+def _warning_summary(caught) -> list[tuple[str, str, str]]:
+    return [
+        (w.category.__name__, str(w.message), os.path.basename(w.filename))
+        for w in caught
+    ]
+
+
+def _copy_on_write() -> bool:
+    if int(pd.__version__.split(".")[0]) >= 3:
+        return True
+    return getattr(pd.options.mode, "copy_on_write", False) is True
+
+
+def _shares_memory(value, frames) -> bool:
+    if not isinstance(value, pd.DataFrame) or _copy_on_write():
+        return False
+    for frame in frames:
+        for i in range(value.shape[1]):
+            out = value.iloc[:, i].to_numpy()
+            for j in range(frame.shape[1]):
+                if np.may_share_memory(out, frame.iloc[:, j].to_numpy()):
+                    return True
+    return False
 
 
 # --------------------------------------------------------------------------- #
@@ -95,6 +147,39 @@ def _decode_bdata(encoded: dict):
             shape = [int(part) for part in shape.split(",")]
         array = array.reshape(shape)
     return _normalise(array.tolist())
+
+
+def sort_points_by_id(figure: dict) -> dict:
+    """A normalised figure with each trace's points put in ``ids`` order.
+
+    ``generate_animation`` orders points with a single-key ``sort_values``, whose
+    default quicksort is not stable, so the order of points that tie on the key
+    is whatever numpy's sort produced - which can depend on the numpy build and
+    the CPU. Comparing figures this way separates "same figure, points listed in
+    a different order" (harmless to what is drawn) from a real difference.
+    """
+    out = copy.deepcopy(figure)
+    traces = list(out.get("data", []))
+    for frame in out.get("frames", []):
+        traces.extend(frame.get("data", []))
+    for trace in traces:
+        ids = trace.get("ids")
+        if not isinstance(ids, list):
+            continue
+        n = len(ids)
+        order = sorted(range(n), key=lambda i: repr(ids[i]))
+
+        def reorder(value, n=n, order=order):
+            if isinstance(value, list) and len(value) == n:
+                return [value[i] for i in order]
+            return value
+
+        for key, value in list(trace.items()):
+            if isinstance(value, dict):
+                trace[key] = {k: reorder(v) for k, v in value.items()}
+            else:
+                trace[key] = reorder(value)
+    return out
 
 
 def diff_values(expected, actual, path: str = "") -> list[str]:
@@ -157,8 +242,15 @@ def diff_frames(expected: pd.DataFrame, actual: pd.DataFrame) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 
-def diff_outcomes(expected: dict, actual: dict) -> list[str]:
-    """Compare two results of :func:`call`; returns a list of differences."""
+def diff_outcomes(
+    expected: dict, actual: dict, ignore_point_order: bool = False
+) -> list[str]:
+    """Compare two results of :func:`call`; returns a list of differences.
+
+    ``ignore_point_order`` puts each figure trace's points in ``ids`` order first
+    (see :func:`sort_points_by_id`); it is for diagnosing a figure difference, not
+    for deciding that two engines agree.
+    """
     diffs: list[str] = []
 
     if expected["kind"] != actual["kind"]:
@@ -175,16 +267,22 @@ def diff_outcomes(expected: dict, actual: dict) -> list[str]:
         if isinstance(e_value, pd.DataFrame) and isinstance(a_value, pd.DataFrame):
             diffs.extend(diff_frames(e_value, a_value))
         elif isinstance(e_value, dict) and isinstance(a_value, dict):
+            if ignore_point_order:
+                e_value, a_value = (
+                    sort_points_by_id(e_value),
+                    sort_points_by_id(a_value),
+                )
             diffs.extend(diff_values(e_value, a_value))
         elif type(e_value) is not type(a_value):
             diffs.append(
                 f"value type {type(e_value).__name__} != {type(a_value).__name__}"
             )
 
-    if expected["warnings"] != actual["warnings"]:
-        diffs.append(
-            f"[warnings] expected {expected['warnings']} but got {actual['warnings']}"
-        )
+    for key in ("warnings", "inputs_modified", "output_shares_input_memory"):
+        if expected.get(key) != actual.get(key):
+            diffs.append(
+                f"[{key}] expected {expected.get(key)} but got {actual.get(key)}"
+            )
     return diffs
 
 

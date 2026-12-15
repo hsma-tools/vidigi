@@ -24,6 +24,12 @@ to one function):
 2. ``POSITIONED_CASES``  -> ``vidigi.prep.generate_animation_df``
 3. ``FIGURE_CASES``      -> ``vidigi.animation.generate_animation``
 4. ``END_TO_END_CASES`` and ``ANALYSIS_CASES``, which start from a raw log.
+
+Every case says whether it is meant to succeed or raise (``case.expect``, from an
+``err`` in its name), so a case cannot pass vacuously by failing on both sides.
+``fuzz_reshape_case`` adds random small logs for the differential and
+metamorphic tests; ``reshape_outcome`` and ``fuzz_outcome`` cache results so
+tests share one run of the slow pandas engine.
 """
 
 from __future__ import annotations
@@ -48,7 +54,23 @@ from vidigi.resources import VidigiStore
 from vidigi.utils import EventPosition, create_event_position_df
 
 PRIORITIES = ["urgent", "routine", "routine"]
+
+
+def _expected_kind(name: str) -> str:
+    """Whether a case is meant to succeed or to raise, from its name.
+
+    Cases that must fail are named ``err...`` (``stable__err_every0``,
+    ``err_bad_backend``). Stating the expectation is what stops a case passing
+    vacuously: if a change made both engines of a pair raise the same new error,
+    the comparison would still agree, but the outcome would no longer be what
+    the case is for.
+    """
+    parts = name.replace("::", "__").split("__")
+    return "error" if any(part.startswith("err") for part in parts) else "ok"
+
+
 SCENARIO = {"n_cubicles": 3}
+SYNTHETIC_TEMPLATE = "vidigi_synthetic_streamlit_like"
 START_DATE = "2025-01-01"
 
 # --------------------------------------------------------------------------- #
@@ -205,6 +227,55 @@ def _nan_events(df, seed=17):
     return out
 
 
+def _nan_resource_events(df, seed=19):
+    """NaN ``event`` on resource-use rows. These are not dropped like NaN-event
+    ``wait`` rows are: reshape keeps them, with a NaN rank, so they exercise the
+    path where a row has no event to rank within."""
+    uses = df.index[df["event_type"] == "resource_use"]
+    chosen = np.random.default_rng(seed).choice(
+        uses, size=max(1, len(uses) // 10), replace=False
+    )
+    out = df.copy()
+    out.loc[chosen, "event"] = np.nan
+    return out
+
+
+def _nan_times(df, seed=23):
+    chosen = np.random.default_rng(seed).choice(
+        df.index, size=max(1, len(df) // 50), replace=False
+    )
+    out = df.copy()
+    out.loc[chosen, "time"] = np.nan
+    return out
+
+
+def _depart_before_arrival(df, seed=29):
+    """Swap the arrival and departure times of some entities, so they depart
+    before they arrive."""
+    out = df.copy()
+    departed = out.loc[out["event"] == "depart", "entity_id"].unique()
+    chosen = np.random.default_rng(seed).choice(
+        departed, size=max(1, len(departed) // 10), replace=False
+    )
+    for entity in chosen:
+        mine = out["entity_id"] == entity
+        arrive = out.index[mine & (out["event"] == "arrival")]
+        depart = out.index[mine & (out["event"] == "depart")]
+        arrive_time, depart_time = out.loc[arrive, "time"], out.loc[depart, "time"]
+        out.loc[arrive, "time"] = depart_time.to_numpy()
+        out.loc[depart, "time"] = arrive_time.to_numpy()
+    return out
+
+
+def _tied_index(df, groups, seed=31):
+    """Index labels drawn from only ``groups`` distinct values, so many rows share
+    a label. Ranks are decided by label, with ties broken by row order, so this is
+    what exercises the tie-break (a label-only or dense/min rank would differ)."""
+    out = df.copy()
+    out.index = np.random.default_rng(seed).integers(0, groups, len(out))
+    return out
+
+
 def _shift_times(df, by):
     out = df.copy()
     out["time"] = out["time"] + by
@@ -274,6 +345,27 @@ LOG_BUILDERS = {
     "stable_nan_events": lambda: _nan_events(_log("stable")),
     "overloaded_nan_events": lambda: _nan_events(_log("overloaded")),
     "stable_late_start": lambda: _shift_times(_log("stable"), 95),
+    # Entities that stay in the system with a treat_end as their latest event,
+    # and more people in service than the cap, so the rule that exempts resource
+    # rows from the cap decides what is kept.
+    "crowded_missing_departs": lambda: _drop_departures(
+        clinic_log(5, capacity=4, mean_iat=2.0, mean_service=15.0), frac=0.5
+    ),
+    "overloaded_index_tied": lambda: _tied_index(_log("overloaded"), 60),
+    "overloaded_index_tied_shuffled": lambda: _shuffle_keep_index(
+        _tied_index(_log("overloaded"), 60)
+    ),
+    "overloaded_ties_index_tied_shuffled": lambda: _shuffle_keep_index(
+        _tied_index(_round_times(_log("overloaded")), 25)
+    ),
+    "heavy_ties_index_tied_shuffled": lambda: _shuffle_keep_index(
+        _tied_index(heavy_ties_log(), 20)
+    ),
+    "overloaded_nan_resource_events": lambda: _nan_resource_events(_log("overloaded")),
+    "overloaded_nan_times": lambda: _nan_times(_log("overloaded")),
+    "overloaded_depart_before_arrival": lambda: _depart_before_arrival(
+        _log("overloaded")
+    ),
     "stable_late_arrivals_only": lambda: _shift_times(_log("stable"), 200),
     "overloaded_index_offset": lambda: _with_index(
         _log("overloaded"), range(1000, 1000 + len(_log("overloaded")))
@@ -324,6 +416,10 @@ class ReshapeCase:
     log: str
     kwargs: dict = field(default_factory=dict)
 
+    @property
+    def expect(self) -> str:
+        return _expected_kind(self.name)
+
 
 def _build_reshape_cases() -> list[ReshapeCase]:
     cases: list[ReshapeCase] = []
@@ -336,7 +432,9 @@ def _build_reshape_cases() -> list[ReshapeCase]:
     add("stable", "default")
     add("stable", "every7_limit250", every_x_time_units=7, limit_duration=250)
     add("stable", "every1_limit100", every_x_time_units=1, limit_duration=100)
-    add("stable", "cap3", step_snapshot_max=3)
+    # cap1, not a looser cap: the stable clinic never has more than 3 waiting, so a
+    # cap of 3 hides nobody and would test no capping at all.
+    add("stable", "cap1", step_snapshot_max=1)
     add("stable", "warm100", warm_up=100)
     add(
         "stable",
@@ -378,6 +476,11 @@ def _build_reshape_cases() -> list[ReshapeCase]:
         step_snapshot_max_overrides={"wait": 2},
     )
     add("overloaded", "cap1", step_snapshot_max=1)
+    # Resource rows are exempt from the cap. This log has more people in service
+    # than the cap, and (with half the departures missing) entities whose latest
+    # event is a treat_end, so dropping either exemption changes the output.
+    add("crowded_missing_departs", "cap1", step_snapshot_max=1)
+    add("crowded_missing_departs", "cap2", step_snapshot_max=2)
     add("review", "default")
     add(
         "review",
@@ -397,6 +500,18 @@ def _build_reshape_cases() -> list[ReshapeCase]:
     add("overloaded_index_descending", "cap5", step_snapshot_max=5)
     add("overloaded_index_strings", "cap5", step_snapshot_max=5)
     add("overloaded_index_duplicated", "cap5", step_snapshot_max=5)
+    # Many rows sharing one label: rank(method="first") then breaks ties by row
+    # order, which "min", "dense" or an unstable sort would not reproduce.
+    add("overloaded_index_tied", "cap5", step_snapshot_max=5)
+    add("overloaded_index_tied_shuffled", "cap5", step_snapshot_max=5)
+    add("overloaded_ties_index_tied_shuffled", "cap5", step_snapshot_max=5)
+    add(
+        "heavy_ties_index_tied_shuffled",
+        "cap2_every5",
+        every_x_time_units=5,
+        limit_duration=60,
+        step_snapshot_max=2,
+    )
 
     # Awkward data.
     add("overloaded_ties", "cap5", step_snapshot_max=5)
@@ -407,6 +522,16 @@ def _build_reshape_cases() -> list[ReshapeCase]:
     add("stable_nan_events", "default")
     add("overloaded_nan_events", "cap5", step_snapshot_max=5)
     add("stable_late_start", "default")
+    add("overloaded_nan_resource_events", "cap5", step_snapshot_max=5)
+    add("overloaded_nan_times", "cap5", step_snapshot_max=5)
+    add("overloaded_depart_before_arrival", "cap5", step_snapshot_max=5)
+    add(
+        "heavy_ties",
+        "cap1_every1",
+        every_x_time_units=1,
+        limit_duration=60,
+        step_snapshot_max=1,
+    )
     add(
         "heavy_ties",
         "cap4_every5",
@@ -448,7 +573,12 @@ def _build_reshape_cases() -> list[ReshapeCase]:
     add("stable", "err_warm_after_limit", warm_up=400)
     add("stable", "err_negative_warm", warm_up=-5)
     add("stable", "err_bad_alignment", snapshot_alignment="sideways")
-    add("stable", "err_unknown_override_event", step_snapshot_max_overrides={"nope": 3})
+    # Not an error: an override for an event that never occurs only warns.
+    add(
+        "stable",
+        "unknown_override_event_warns",
+        step_snapshot_max_overrides={"nope": 3},
+    )
     add("stable_no_arrivals", "err_no_arrivals")
     add("stable_late_arrivals_only", "err_nobody_in_window", limit_duration=30)
     add("stable_named_index", "err_named_index")
@@ -465,6 +595,47 @@ def run_reshape(log: pd.DataFrame, kwargs: dict, engine_kwargs: dict | None = No
     return call(
         reshape_for_animations, log.copy(), **{**kwargs, **(engine_kwargs or {})}
     )
+
+
+@functools.cache
+def _reshape_outcome(case_name: str, engine_items: tuple):
+    case = RESHAPE_BY_NAME[case_name]
+    return run_reshape(get_log(case.log), case.kwargs, dict(engine_items))
+
+
+def reshape_outcome(case_name: str, engine_kwargs: dict | None = None):
+    """``run_reshape`` for a named case, computed once per process and cached.
+
+    Running the whole reshape corpus through the pandas engine takes tens of
+    seconds, and every parity test needs it as its reference, so tests share one
+    run per engine setting instead of repeating it. The result is shared: treat
+    it as read-only.
+    """
+    return _reshape_outcome(case_name, tuple(sorted((engine_kwargs or {}).items())))
+
+
+@contextlib.contextmanager
+def reshape_chunk_pairs(pairs: int):
+    """Make the numpy reshape engine work through ``pairs`` (entity, snapshot)
+    pairs at a time.
+
+    The engine processes the snapshot grid in chunks to bound memory (important
+    in Pyodide). With the real chunk size - about two million pairs - none of the
+    corpus is large enough to need more than one chunk, so the chunk boundaries
+    would never be exercised. Running the corpus with this set to 1, 3 or 17
+    forces many chunks, and the output must not change.
+
+    Patches ``vidigi.prep._RESHAPE_CHUNK_PAIRS`` and raises ``AttributeError`` if
+    that does not exist, rather than quietly testing nothing.
+    """
+    import vidigi.prep as prep
+
+    previous = prep._RESHAPE_CHUNK_PAIRS
+    prep._RESHAPE_CHUNK_PAIRS = pairs
+    try:
+        yield
+    finally:
+        prep._RESHAPE_CHUNK_PAIRS = previous
 
 
 # --------------------------------------------------------------------------- #
@@ -524,6 +695,10 @@ class PositionedCase:
     positions: str
     kwargs: dict = field(default_factory=dict)
 
+    @property
+    def expect(self) -> str:
+        return _expected_kind(self.name)
+
 
 def _build_positioned_cases() -> list[PositionedCase]:
     cases: list[PositionedCase] = []
@@ -536,12 +711,12 @@ def _build_positioned_cases() -> list[PositionedCase]:
     add("stable__default", "right", queue_direction="right")
     add("stable__default", "icon_list", custom_entity_icon_list=["A", "B", "C"])
     add("stable__default", "fun_emojis", include_fun_emojis=True)
-    add("stable__cap3", "plain", step_snapshot_max=3)
-    add("stable__cap3", "gauges", step_snapshot_max=3, step_snapshot_limit_gauges=True)
+    add("stable__cap1", "plain", step_snapshot_max=1)
+    add("stable__cap1", "gauges", step_snapshot_max=1, step_snapshot_limit_gauges=True)
     add(
-        "stable__cap3",
+        "stable__cap1",
         "gauges_override",
-        step_snapshot_max=3,
+        step_snapshot_max=1,
         step_snapshot_limit_gauges=True,
         gauge_max_override=20,
         gauge_segments=5,
@@ -583,8 +758,9 @@ def _build_positioned_cases() -> list[PositionedCase]:
         step_snapshot_max=6,
         step_snapshot_max_overrides={"wait": 2, "review_wait": 4},
     )
+    # Not the shuffled-with-original-labels logs: their reshape output is
+    # identical to the unshuffled one's, so these would repeat existing cases.
     for source in (
-        "overloaded_shuffled_keep_index__cap5",
         "overloaded_shuffled_reset__cap5",
         "overloaded_index_offset__cap5",
         "overloaded_index_descending__cap5",
@@ -594,9 +770,19 @@ def _build_positioned_cases() -> list[PositionedCase]:
         "overloaded_missing_departs__cap5",
         "overloaded_string_ids__cap5",
         "overloaded_nan_events__cap5",
+        "overloaded_index_tied_shuffled__cap5",
+        "overloaded_nan_resource_events__cap5",
+        "overloaded_nan_times__cap5",
+        "overloaded_depart_before_arrival__cap5",
     ):
         add(source, "plain", step_snapshot_max=5)
-    add("stable_shuffled_keep_index__default", "plain")
+    add("crowded_missing_departs__cap1", "plain", step_snapshot_max=1)
+    add(
+        "crowded_missing_departs__cap1",
+        "gauges",
+        step_snapshot_max=1,
+        step_snapshot_limit_gauges=True,
+    )
     add("stable_ties__default", "plain")
     add("stable_missing_departs__default", "plain")
     add("stable_nan_events__default", "plain")
@@ -605,6 +791,7 @@ def _build_positioned_cases() -> list[PositionedCase]:
     add("stable__single_frame", "plain")
     add("heavy_ties__cap4_every5", "plain", pos="heavy", step_snapshot_max=4)
     add("heavy_ties__cap4_every1", "plain", pos="heavy", step_snapshot_max=4)
+    add("heavy_ties__cap1_every1", "plain", pos="heavy", step_snapshot_max=1)
     return cases
 
 
@@ -636,6 +823,11 @@ class FigureCase:
     template: str | None = None
     min_plotly: str | None = None
     needs_streamlit: bool = False
+    px_template: str | None = None
+
+    @property
+    def expect(self) -> str:
+        return _expected_kind(self.name)
 
 
 def _build_figure_cases() -> list[FigureCase]:
@@ -648,11 +840,19 @@ def _build_figure_cases() -> list[FigureCase]:
         template=None,
         min_plotly=None,
         needs_streamlit=False,
+        px_template=None,
         **kwargs,
     ):
         cases.append(
             FigureCase(
-                name, frame, kwargs, scenario, template, min_plotly, needs_streamlit
+                name,
+                frame,
+                kwargs,
+                scenario,
+                template,
+                min_plotly,
+                needs_streamlit,
+                px_template,
             )
         )
 
@@ -677,7 +877,6 @@ def _build_figure_cases() -> list[FigureCase]:
     add("flip_per_event", "overloaded__cap5::flip")
     add("flip_all", overflow, flip_entity_icons=True)
     add("integer_times_with_ties", "heavy_ties__cap4_every5::plain", scenario=False)
-    add("shuffled_rows", "overloaded_shuffled_keep_index__cap5::plain")
     add("string_ids", "overloaded_string_ids__cap5::plain")
     add("nan_events", "overloaded_nan_events__cap5::plain")
     add("wrapped_queues", "overloaded__cap5::wrapped3")
@@ -773,6 +972,31 @@ def _build_figure_cases() -> list[FigureCase]:
     add("setup_mode", a, setup_mode=True)
     add("template_dark", a, template="plotly_dark")
     add("template_seaborn_colour", a, template="seaborn", entity_colour_by="priority")
+    # A composite template, and "none" (no template at all).
+    add("template_composite", a, template="plotly_white+presentation")
+    add("template_none", a, template="none", entity_colour_by="priority")
+    # The template plotly express itself would use is px.defaults.template, which
+    # can differ from the process-wide default; an implementation that reads only
+    # pio.templates.default would miss it.
+    add("px_default_template_dark", a, px_template="plotly_dark")
+    add(
+        "px_default_template_colour",
+        a,
+        template="plotly_white",
+        px_template="seaborn",
+        entity_colour_by="priority",
+    )
+    # Stands in for the Streamlit template in environments without streamlit (CI
+    # has none): a non-default template, registered under another name, with a
+    # colorway of its own and a font and background that differ from the default.
+    add("template_synthetic", a, template=SYNTHETIC_TEMPLATE)
+    add(
+        "template_synthetic_colour",
+        overflow,
+        template=SYNTHETIC_TEMPLATE,
+        entity_colour_by="priority",
+        entity_icon_font="Arial",
+    )
     # What a Streamlit or stlite app gets: importing streamlit registers this
     # template and makes it the process-wide default, so it must be read when the
     # figure is built, not captured earlier.
@@ -922,8 +1146,18 @@ def streamlit_installed() -> bool:
     return True
 
 
+def _register_synthetic_template() -> None:
+    if SYNTHETIC_TEMPLATE not in pio.templates:
+        template = go.layout.Template()
+        template.layout.colorway = ["#0068c9", "#83c9ff", "#ff2b2b", "#ffabab"]
+        template.layout.font = {"family": "Source Sans Pro, sans-serif", "size": 14}
+        template.layout.paper_bgcolor = "#fafafa"
+        template.layout.plot_bgcolor = "#f0f2f6"
+        pio.templates[SYNTHETIC_TEMPLATE] = template
+
+
 @contextlib.contextmanager
-def plotly_template(name: str | None = None):
+def plotly_template(name: str | None = None, px_template: str | None = None):
     """Build figures under a fixed plotly template, whatever else has happened.
 
     Importing streamlit registers a "streamlit" template and makes it the
@@ -932,14 +1166,23 @@ def plotly_template(name: str | None = None):
     the template of every figure built after it - and results would depend on
     whether streamlit is installed and on the order cases run in. Importing it
     here first, then setting the default explicitly, removes both.
+
+    ``px_template`` sets ``px.defaults.template``, which plotly express prefers
+    over the process-wide default; both are restored afterwards.
     """
+    import plotly.express as px
+
     previous = pio.templates.default
+    previous_px = px.defaults.template
     streamlit_installed()
+    _register_synthetic_template()
     pio.templates.default = name or "plotly"
+    px.defaults.template = px_template
     try:
         yield
     finally:
         pio.templates.default = previous
+        px.defaults.template = previous_px
 
 
 def plotly_at_least(minimum: str | None) -> bool:
@@ -975,7 +1218,7 @@ def run_figure(
     kwargs = {**case.kwargs, **(engine_kwargs or {})}
     if case.scenario:
         kwargs["scenario"] = SCENARIO
-    with plotly_template(case.template):
+    with plotly_template(case.template, case.px_template):
         outcome = call(
             generate_animation,
             positioned.copy(),
@@ -996,6 +1239,10 @@ class EndToEndCase:
     log: str
     positions: str
     kwargs: dict = field(default_factory=dict)
+
+    @property
+    def expect(self) -> str:
+        return _expected_kind(self.name)
 
 
 def _build_end_to_end_cases() -> list[EndToEndCase]:
@@ -1073,6 +1320,10 @@ class AnalysisCase:
     function: str  # "queue_size_over_time" or "activity_occupancy_stats"
     args: tuple = ()
     kwargs: dict = field(default_factory=dict)
+
+    @property
+    def expect(self) -> str:
+        return _expected_kind(self.name)
 
 
 ANALYSIS_CASES = [
@@ -1158,3 +1409,95 @@ def run_analysis(log: pd.DataFrame, case: AnalysisCase):
     return call(
         _ANALYSIS_FUNCTIONS[case.function], log.copy(), *case.args, **case.kwargs
     )
+
+
+# --------------------------------------------------------------------------- #
+# Random logs
+# --------------------------------------------------------------------------- #
+
+
+@functools.cache
+def _fuzz_outcome(seed: int, engine_items: tuple):
+    log, kwargs = fuzz_reshape_case(seed)
+    return call(reshape_for_animations, log, **{**kwargs, **dict(engine_items)})
+
+
+def fuzz_outcome(seed: int, engine_kwargs: dict | None = None):
+    """``reshape_for_animations`` on the random case for ``seed``, cached like
+    :func:`reshape_outcome` (and equally read-only)."""
+    return _fuzz_outcome(seed, tuple(sorted((engine_kwargs or {}).items())))
+
+
+INDEX_STYLES = ("range", "shuffled", "tied", "offset", "descending", "strings")
+
+
+def fuzz_reshape_case(seed: int) -> tuple[pd.DataFrame, dict]:
+    """A small random log and random ``reshape_for_animations`` arguments.
+
+    The fixed corpus above is hand-picked; this is for what nobody thought of.
+    Per seed it chooses, at random: integer or tenth-of-a-unit times (ties are
+    common either way); who is missing a ``wait`` or a departure; NaN events and
+    NaN times; one of several row orders and index-label styles (including
+    labels shared by many rows); and the grid, cap, overrides and warm-up. Cases
+    that raise are fine - they are compared as outcomes like any other.
+    """
+    rng = np.random.default_rng(seed)
+    n_entities = int(rng.integers(3, 22))
+    horizon = int(rng.integers(20, 70))
+    decimals = int(rng.choice([0, 0, 1]))
+    rows = []
+    for entity in range(1, n_entities + 1):
+        arrive = round(float(rng.uniform(0, horizon * 0.7)), decimals)
+        start = round(arrive + float(rng.uniform(0, horizon * 0.2)), decimals)
+        end = round(start + float(rng.uniform(0, horizon * 0.3)), decimals)
+        resource = int(rng.integers(1, 4))
+        rows.append((arrive, entity, "arrival_departure", "arrival", np.nan))
+        if rng.random() < 0.9:
+            rows.append((arrive, entity, "queue", "wait", np.nan))
+        rows.append((start, entity, "resource_use", "treat_start", resource))
+        rows.append((end, entity, "resource_use_end", "treat_end", resource))
+        if rng.random() < 0.8:
+            rows.append((end, entity, "arrival_departure", "depart", np.nan))
+    log = pd.DataFrame(
+        rows, columns=["time", "entity_id", "event_type", "event", "resource_id"]
+    )
+    if decimals == 0:
+        log["time"] = log["time"].astype(int)
+    log = log.sort_values("time", kind="stable").reset_index(drop=True)
+
+    if rng.random() < 0.3:
+        eligible = log.index[log["event_type"] != "arrival_departure"]
+        picked = rng.choice(eligible, size=max(1, len(eligible) // 12), replace=False)
+        log.loc[picked, "event"] = np.nan
+    if rng.random() < 0.1:
+        log["time"] = log["time"].astype(float)
+        log.loc[rng.integers(0, len(log)), "time"] = np.nan
+
+    style = str(rng.choice(INDEX_STYLES))
+    if style == "shuffled":
+        log = log.sample(frac=1.0, random_state=int(rng.integers(0, 10_000)))
+    elif style == "tied":
+        log.index = rng.integers(0, max(2, len(log) // 4), len(log))
+        log = log.sample(frac=1.0, random_state=int(rng.integers(0, 10_000)))
+    elif style == "offset":
+        log.index = range(500, 500 + len(log))
+    elif style == "descending":
+        log.index = range(len(log), 0, -1)
+    elif style == "strings":
+        log.index = [f"r{i:04d}" for i in range(len(log))]
+
+    every = int(rng.choice([2, 3, 5, 7, 10]))
+    kwargs: dict = {
+        "every_x_time_units": every,
+        "limit_duration": int(rng.integers(horizon // 2, horizon + 15)),
+    }
+    if rng.random() < 0.5:
+        kwargs["warm_up"] = int(rng.integers(0, horizon // 3))
+        kwargs["snapshot_alignment"] = str(rng.choice(["warm_up", "run_start"]))
+    if rng.random() < 0.7:
+        kwargs["step_snapshot_max"] = int(rng.choice([1, 2, 3, 5]))
+        if rng.random() < 0.4:
+            kwargs["step_snapshot_max_overrides"] = {
+                str(rng.choice(["wait", "treat_start"])): int(rng.choice([1, 2, 4]))
+            }
+    return log, kwargs

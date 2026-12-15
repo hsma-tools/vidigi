@@ -27,7 +27,19 @@ site-packages path, not ``src``. Then, from the working tree, after each change:
 ``default`` passes no engine arguments, so it runs whatever the defaults are at
 that point; ``legacy`` and ``new`` pass the engine arguments explicitly (they
 only exist once the engine PRs have landed). Every one must report no
-differences. The exit status is 1 if any case differs.
+differences. The exit status is 1 if any case differs, or if a case does not
+end the way its name says it should (``err...`` cases raise, the rest do not).
+
+``compare`` refuses to run if the environment is not the one the capture was
+taken in (Python, pandas, numpy and its SIMD level, plotly, simpy, pydantic,
+streamlit), because the baseline contains an ordering that depends on numpy's
+unstable quicksort: ``generate_animation`` orders points with
+``sort_values("snapshot_time_base")``, and the order of points that tie on it is
+whatever numpy's sort returns - which can depend on the numpy build and the CPU
+(``np.__config__`` records the SIMD extensions in use). Pass
+``--allow-env-mismatch`` to run anyway; a figure that then differs is also
+compared with its points in ``ids`` order, and reported as "only the order of
+points differs" when that is all it is.
 
 Each stage is fed from the *captured* output of the stage before it, so a
 difference always points at the one function that produced it.
@@ -168,6 +180,21 @@ def needed_logs():
 # --------------------------------------------------------------------------- #
 
 
+def _numpy_simd():
+    """The SIMD extensions numpy was built for and found on this CPU: they decide
+    which sort implementation numpy dispatches to, and so the order of ties."""
+    try:
+        import numpy as np
+
+        simd = np.__config__.CONFIG["SIMD Extensions"]
+        return {
+            key: sorted(value) if isinstance(value, list) else value
+            for key, value in simd.items()
+        }
+    except Exception:
+        return None
+
+
 def versions():
     out = {"python": platform.python_version(), "platform": platform.platform()}
     for package in (
@@ -183,6 +210,7 @@ def versions():
             out[package] = metadata.version(package)
         except metadata.PackageNotFoundError:
             out[package] = None
+    out["numpy_simd"] = _numpy_simd()
     import vidigi
 
     out["vidigi_file"] = str(Path(vidigi.__file__).resolve())
@@ -233,28 +261,55 @@ def capture(directory: Path, pattern):
         for name, outcome in results[stage].items()
         if outcome["warnings"]
     }
+    problems = [
+        (stage, name, note)
+        for stage in STAGES
+        for name, outcome in results[stage].items()
+        for note in expectation_problems(stage, name, outcome)
+    ]
+    for stage, name, note in problems:
+        print(f"  UNEXPECTED  {stage}/{name}: {note}")
     print(f"\n{len(noisy)} case(s) emitted warnings (recorded and compared).")
     print(f"Saved to {directory}")
+    return 1 if problems else 0
 
 
-def compare(directory: Path, engine_name: str, pattern):
+ENVIRONMENT = (
+    "python",
+    "pandas",
+    "numpy",
+    "numpy_simd",
+    "plotly",
+    "simpy",
+    "pydantic",
+    "streamlit",
+)
+
+
+def environment_mismatches(captured: dict, now: dict) -> list[str]:
+    return [
+        f"{key}: captured with {captured.get(key)}, running with {now.get(key)}"
+        for key in ENVIRONMENT
+        if captured.get(key) != now.get(key)
+    ]
+
+
+def compare(directory: Path, engine_name: str, pattern, allow_env_mismatch=False):
     manifest = json.loads((directory / "manifest.json").read_text())
     now = versions()
-    for package in (
-        "pandas",
-        "numpy",
-        "plotly",
-        "simpy",
-        "pydantic",
-        "streamlit",
-        "python",
-    ):
-        if manifest["versions"].get(package) != now.get(package):
+    mismatches = environment_mismatches(manifest["versions"], now)
+    if mismatches:
+        print("The environment is not the one the capture was taken in:")
+        for line in mismatches:
+            print(f"  {line}")
+        if not allow_env_mismatch:
             print(
-                f"WARNING: {package} was {manifest['versions'].get(package)} when "
-                f"captured but is {now.get(package)} now; exact comparison across "
-                f"versions can differ for reasons that are not vidigi's."
+                "Differences could come from the environment rather than vidigi "
+                "(notably the order numpy's quicksort leaves tied points in). "
+                "Re-capture here, or pass --allow-env-mismatch."
             )
+            return 2
+        print("Continuing because of --allow-env-mismatch.\n")
     print(
         f"captured from vidigi {manifest['versions']['vidigi']} "
         f"({manifest['versions']['vidigi_file']})"
@@ -288,6 +343,11 @@ def compare(directory: Path, engine_name: str, pattern):
                 if actual["kind"] == "skipped" or want["kind"] == "skipped"
                 else diff_outcomes(want, actual)
             )
+            if diffs and want["kind"] == actual["kind"] == "ok":
+                if not diff_outcomes(want, actual, ignore_point_order=True):
+                    diffs = ["only the order of points within traces differs"]
+            for note in expectation_problems(stage, name, want, actual):
+                diffs.append(note)
             if diffs:
                 failures += 1
                 print(f"  DIFFERENT  {stage}/{name}")
@@ -295,6 +355,33 @@ def compare(directory: Path, engine_name: str, pattern):
                     print(f"      {diff}")
     print(f"\n{compared} cases compared, {failures} differ.")
     return 1 if failures else 0
+
+
+CASES = {
+    "reshape": corpus.RESHAPE_CASES,
+    "positioned": corpus.POSITIONED_CASES,
+    "figures": corpus.FIGURE_CASES,
+    "end_to_end": corpus.END_TO_END_CASES,
+    "analysis": corpus.ANALYSIS_CASES,
+}
+EXPECT = {
+    stage: {case.name: case.expect for case in cases} for stage, cases in CASES.items()
+}
+
+
+def expectation_problems(stage, name, *outcomes):
+    """Notes for any outcome that is not what the case is meant to produce.
+
+    Agreeing with the capture is not enough: if a case failed in the capture and
+    fails the same way now, it is passing vacuously. ``err...`` cases must raise
+    and every other case must not.
+    """
+    expected = EXPECT[stage].get(name)
+    return [
+        f"case is expected to end '{expected}' but one outcome is '{outcome['kind']}'"
+        for outcome in outcomes
+        if expected is not None and outcome["kind"] not in (expected, "skipped")
+    ][:1]
 
 
 def main():
@@ -305,12 +392,16 @@ def main():
     parser.add_argument(
         "--filter", default=None, help="only cases whose name contains this"
     )
+    parser.add_argument(
+        "--allow-env-mismatch",
+        action="store_true",
+        help="compare even if Python, a library or numpy's SIMD level differs",
+    )
     args = parser.parse_args()
 
     if args.mode == "capture":
-        capture(args.directory, args.filter)
-        return 0
-    return compare(args.directory, args.engines, args.filter)
+        return capture(args.directory, args.filter)
+    return compare(args.directory, args.engines, args.filter, args.allow_env_mismatch)
 
 
 if __name__ == "__main__":
