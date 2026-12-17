@@ -5,6 +5,7 @@ import pandas as pd
 import simpy
 from sim_tools.distributions import Exponential, Lognormal
 
+from vidigi.logging import EventLogger
 from vidigi.resources import VidigiPriorityStore
 
 
@@ -87,7 +88,12 @@ class Model:
         # Create a SimPy environment in which everything will live
         self.env = simpy.Environment()
 
-        self.event_log = []
+        # Priority is logged once, on arrival. Naming it in `entity_attributes`
+        # carries it onto every later row for that patient, so the animation can
+        # use it at every step without it being passed to each logging call.
+        self.logger = EventLogger(
+            env=self.env, run_number=run_number, entity_attributes=["priority"]
+        )
 
         # Create a patient counter (which we'll use as a patient ID)
         self.patient_counter = 0
@@ -167,29 +173,15 @@ class Model:
         self.arrival = self.env.now
 
         # ===== LOGGING FOR VIDIGI ANIMATION  ===== #
-        self.event_log.append(
-            {
-                "patient": patient.identifier,
-                "pathway": patient.priority,
-                "event_type": "arrival_departure",
-                "event": "arrival",
-                "time": self.env.now,
-            }
-        )
+        self.logger.log_arrival(entity_id=patient.identifier, priority=patient.priority)
         # ========================================= #
 
         # request examination resource
         start_wait = self.env.now
 
         # ===== LOGGING FOR VIDIGI ANIMATION  ===== #
-        self.event_log.append(
-            {
-                "patient": patient.identifier,
-                "pathway": patient.priority,
-                "event": "treatment_wait_begins",
-                "event_type": "queue",
-                "time": self.env.now,
-            }
+        self.logger.log_queue(
+            entity_id=patient.identifier, event="treatment_wait_begins"
         )
         # ========================================= #
 
@@ -203,15 +195,10 @@ class Model:
         self.wait_treat = self.env.now - start_wait
 
         # ===== LOGGING FOR VIDIGI ANIMATION  ===== #
-        self.event_log.append(
-            {
-                "patient": patient.identifier,
-                "pathway": patient.priority,
-                "event": "treatment_begins",
-                "event_type": "resource_use",
-                "time": self.env.now,
-                "resource_id": treatment_resource.id_attribute,
-            }
+        self.logger.log_resource_use_start(
+            entity_id=patient.identifier,
+            event="treatment_begins",
+            resource_id=treatment_resource.id_attribute,
         )
         # ========================================= #
 
@@ -220,15 +207,10 @@ class Model:
         yield self.env.timeout(self.treat_duration)
 
         # ===== LOGGING FOR VIDIGI ANIMATION  ===== #
-        self.event_log.append(
-            {
-                "patient": patient.identifier,
-                "pathway": patient.priority,
-                "event": "treatment_complete",
-                "event_type": "resource_use_end",
-                "time": self.env.now,
-                "resource_id": treatment_resource.id_attribute,
-            }
+        self.logger.log_resource_use_end(
+            entity_id=patient.identifier,
+            event="treatment_complete",
+            resource_id=treatment_resource.id_attribute,
         )
         # ========================================= #
 
@@ -239,15 +221,7 @@ class Model:
         self.total_time = self.env.now - self.arrival
 
         # ===== LOGGING FOR VIDIGI ANIMATION  ===== #
-        self.event_log.append(
-            {
-                "patient": patient.identifier,
-                "pathway": patient.priority,
-                "event": "depart",
-                "event_type": "arrival_departure",
-                "time": self.env.now,
-            }
-        )
+        self.logger.log_departure(entity_id=patient.identifier)
         # ========================================= #
 
     # This method calculates results over a single run.  Here we just calculate
@@ -272,11 +246,7 @@ class Model:
         # run results
         self.calculate_run_results()
 
-        self.event_log = pd.DataFrame(self.event_log)
-
-        self.event_log["run"] = self.run_number
-
-        return {"results": self.results_df, "event_log": self.event_log}
+        return {"results": self.results_df, "event_log": self.logger.to_dataframe()}
 
 
 # Class representing a Trial for our simulation - a batch of simulation runs.
