@@ -276,6 +276,32 @@ def _tied_index(df, groups, seed=31):
     return out
 
 
+def _times_just_off_the_grid(df, grid=10, seed=37):
+    """Times snapped to the snapshot grid, then nudged by a billionth either way.
+
+    Real SimPy times land a rounding error either side of a snapshot time, and
+    whether a row is "at or before" the snapshot then decides who is present.
+    Anything that stores times at lower precision loses the nudge and disagrees.
+    """
+    out = df.copy()
+    nudge = np.random.default_rng(seed).choice([-1e-9, 0.0, 1e-9], size=len(out))
+    out["time"] = (out["time"] / grid).round() * grid + nudge
+    return out
+
+
+def _categorical_columns(df):
+    out = df.copy()
+    for column in ("entity_id", "event"):
+        out[column] = out[column].astype("category")
+    return out
+
+
+def _with_additional_column(df):
+    out = df.copy()
+    out["additional"] = np.arange(len(out)) % 7
+    return out
+
+
 def _shift_times(df, by):
     out = df.copy()
     out["time"] = out["time"] + by
@@ -377,6 +403,39 @@ LOG_BUILDERS = {
         _log("overloaded"), [f"r{i:05d}" for i in range(len(_log("overloaded")))]
     ),
     "overloaded_index_duplicated": lambda: _index_duplicated(_log("overloaded")),
+    # Index kinds. Labels are only ever ranked, so what matters is how the
+    # engine orders them, and what it does with ones that have no order.
+    "overloaded_index_floats": lambda: _with_index(
+        _log("overloaded"), np.arange(len(_log("overloaded"))) * 0.5 - 40.0
+    ),
+    "overloaded_index_negative": lambda: _with_index(
+        _log("overloaded"), range(-len(_log("overloaded")), 0)
+    ),
+    "overloaded_index_datetimes": lambda: _with_index(
+        _log("overloaded"),
+        pd.date_range("2024-01-01", periods=len(_log("overloaded")), freq="min"),
+    ),
+    "overloaded_index_nan_labels": lambda: _with_index(
+        _log("overloaded"),
+        [np.nan if i % 7 == 0 else float(i) for i in range(len(_log("overloaded")))],
+    ),
+    "overloaded_index_nullable_int": lambda: _with_index(
+        _log("overloaded"),
+        pd.array(range(len(_log("overloaded"))), dtype="Int64"),
+    ),
+    "overloaded_index_categorical": lambda: _with_index(
+        _log("overloaded"),
+        pd.CategoricalIndex(range(len(_log("overloaded")))),
+    ),
+    "overloaded_index_mixed": lambda: _with_index(
+        _log("overloaded"),
+        [i if i % 2 else f"r{i}" for i in range(len(_log("overloaded")))],
+    ),
+    "overloaded_categorical_columns": lambda: _categorical_columns(_log("overloaded")),
+    "overloaded_times_off_the_grid": lambda: _times_just_off_the_grid(
+        _log("overloaded")
+    ),
+    "overloaded_additional_column": lambda: _with_additional_column(_log("overloaded")),
     "stable_named_index": lambda: _named_index(_log("stable")),
     "stable_index_column": lambda: _with_index_column(_log("stable")),
     "review_renamed_columns": lambda: _renamed_columns(_log("review")),
@@ -500,6 +559,16 @@ def _build_reshape_cases() -> list[ReshapeCase]:
     add("overloaded_index_descending", "cap5", step_snapshot_max=5)
     add("overloaded_index_strings", "cap5", step_snapshot_max=5)
     add("overloaded_index_duplicated", "cap5", step_snapshot_max=5)
+    add("overloaded_index_floats", "cap5", step_snapshot_max=5)
+    add("overloaded_index_negative", "cap5", step_snapshot_max=5)
+    add("overloaded_index_datetimes", "cap5", step_snapshot_max=5)
+    # Missing labels are never ranked, so those rows are dropped (unless they are
+    # resource rows, which are exempt from the cap).
+    add("overloaded_index_nan_labels", "cap5", step_snapshot_max=5)
+    add("overloaded_index_nullable_int", "cap5", step_snapshot_max=5)
+    # Labels with no order cannot be ranked.
+    add("overloaded_index_categorical", "err_cap5", step_snapshot_max=5)
+    add("overloaded_index_mixed", "err_cap5", step_snapshot_max=5)
     # Many rows sharing one label: rank(method="first") then breaks ties by row
     # order, which "min", "dense" or an unstable sort would not reproduce.
     add("overloaded_index_tied", "cap5", step_snapshot_max=5)
@@ -554,6 +623,25 @@ def _build_reshape_cases() -> list[ReshapeCase]:
         step_snapshot_max=4,
     )
     add("review_renamed_columns", "renamed", **RENAMED)
+    add("overloaded_categorical_columns", "cap5", step_snapshot_max=5)
+    add("overloaded_additional_column", "cap5", step_snapshot_max=5)
+    # Times a rounding error either side of the snapshot times.
+    add("overloaded_times_off_the_grid", "cap5", step_snapshot_max=5)
+    add(
+        "overloaded_times_off_the_grid",
+        "cap5_every7",
+        step_snapshot_max=5,
+        every_x_time_units=7,
+        limit_duration=250,
+    )
+    # A cap of zero keeps only the "+ N more" row.
+    add("overloaded", "cap0", step_snapshot_max=0)
+    add(
+        "overloaded",
+        "cap5_override0",
+        step_snapshot_max=5,
+        step_snapshot_max_overrides={"wait": 0},
+    )
 
     # Inputs that must fail, and fail the same way.
     add(
@@ -620,9 +708,9 @@ def reshape_chunk_pairs(pairs: int):
     pairs at a time.
 
     The engine processes the snapshot grid in chunks to bound memory (important
-    in Pyodide). With the real chunk size - about two million pairs - none of the
-    corpus is large enough to need more than one chunk, so the chunk boundaries
-    would never be exercised. Running the corpus with this set to 1, 3 or 17
+    in Pyodide). With the real chunk size - a hundred thousand pairs - none of
+    the corpus is large enough to need more than one chunk, so the chunk
+    boundaries would never be exercised. Running the corpus with this set to 1, 3 or 17
     forces many chunks, and the output must not change.
 
     Patches ``vidigi.prep._RESHAPE_CHUNK_PAIRS`` and raises ``AttributeError`` if

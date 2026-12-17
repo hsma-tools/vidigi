@@ -1,4 +1,16 @@
 
+# 2.1.0
+
+### New features
+
+- `reshape_for_animations` has a new vectorised `engine="numpy"`, now the default, which builds every snapshot in one pass instead of re-filtering and re-sorting the whole event log once per snapshot. The original implementation remains available as `engine="pandas"`
+    - **Output is identical to 2.0.0** - every value, dtype, column and row position, error and warning - so nothing changes for callers on the defaults. The numpy engine ranks rows by their index label, and where it cannot reproduce how pandas orders the labels - missing labels, mixed or categorical labels, `Int64` and other extension-dtype indexes - or the entity or event column is categorical, it hands the log to the pandas implementation instead, so the result is still identical. This was checked against the released 2.0.0 across a corpus of awkward logs (shuffled rows, tied times, repeated index labels, string IDs, NaN events and times, missing departures, warm-ups, overflow caps), and the two engines are now held to each other by tests that run in the normal suite
+    - 5 to 7 seconds becomes a few hundredths of a second on a week-long, 10-minute-snapshot run, and a day at one-minute snapshots goes from about 7 seconds to under 0.1; the cost no longer grows with the number of snapshots times the length of the log
+    - `animate_activity_log` takes `reshape_engine` to choose the engine, and the `EventLogger` / `TrialLogger` `.reshape_for_animations()` and `.animate_activity_log()` methods pass it on. `engine` / `reshape_engine` accept `"numpy"` or `"pandas"` (case-insensitive); anything else raises `ValueError` naming the options
+    - Everything built on `reshape_for_animations` gets faster with it: `queue_size_over_time`, `activity_occupancy_stats`, `plot_queue_size`, `plot_warm_up_diagnostic` and the `TrialLogger` methods that wrap them (`queue_size_over_time` over one simulated day at one-minute snapshots: about 7 seconds to 0.03). These use the default engine
+    - Long runs with fine snapshot spacing are processed in blocks of whole snapshots holding about 100,000 entity-snapshot pairs, which keeps peak memory low, including under Pyodide / stlite (a single snapshot is never split, so one with an enormous number of entities present still needs memory in proportion)
+    - Removed two `gc.collect()` calls from `reshape_for_animations`. Each found nothing to collect and left peak memory unchanged, but cost about 40 to 50 ms a call, which was a large fraction of the new engine's run time
+
 # 2.0.0
 
 ### ⚠️ Breaking changes

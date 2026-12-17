@@ -15,6 +15,7 @@ from plotly.basedatatypes import BaseTraceType
 from plotly.subplots import make_subplots
 
 from vidigi.prep import (
+    ReshapeEngine,
     SnapshotAlignment,
     generate_animation_df,
     reshape_for_animations,
@@ -2164,6 +2165,7 @@ def animate_activity_log(
     run_col_name: str | None = "auto",
     warm_up: int = 0,
     snapshot_alignment: SnapshotAlignment = "warm_up",
+    reshape_engine: ReshapeEngine = "numpy",
 ) -> go.Figure:
     """
     Generate an animated visualization of patient flow through a system.
@@ -2533,6 +2535,10 @@ def animate_activity_log(
 
         The two are identical whenever `warm_up` is a multiple of
         `every_x_time_units`.
+    reshape_engine : {"numpy", "pandas"}, optional
+        How `reshape_for_animations` builds the snapshots (its `engine`
+        argument). Both give identical output; "numpy" (default) is much faster,
+        and "pandas" is the original implementation.
 
     Returns
     -------
@@ -2596,6 +2602,7 @@ def animate_activity_log(
         run_col_name=run_col_name,
         warm_up=warm_up,
         snapshot_alignment=snapshot_alignment,
+        engine=reshape_engine,
     )
 
     if debug_write_intermediate_objects:

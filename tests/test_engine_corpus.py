@@ -712,22 +712,31 @@ def _shuffled(log, seed):
     return log.sample(frac=1.0, random_state=seed)
 
 
+ENGINES = ("pandas", "numpy")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("seed", FUZZ_SEEDS)
-def test_reshape_does_not_depend_on_row_order_when_index_labels_are_unique(seed):
+def test_reshape_does_not_depend_on_row_order_when_index_labels_are_unique(
+    seed, engine
+):
     """Ranks and "latest event" are decided by time and index label, so with
     distinct labels the rows can be in any order and the answer is the same."""
     log, kwargs = corpus.fuzz_reshape_case(seed)
     if not log.index.is_unique:
         pytest.skip("tied labels: row order is the tie-break, by design")
 
-    expected = corpus.fuzz_outcome(seed)
-    actual = call(corpus.reshape_for_animations, _shuffled(log, seed), **kwargs)
+    expected = corpus.fuzz_outcome(seed, {"engine": engine})
+    actual = call(
+        corpus.reshape_for_animations, _shuffled(log, seed), **kwargs, engine=engine
+    )
 
     assert diff_outcomes(expected, actual) == []
 
 
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("seed", FUZZ_SEEDS)
-def test_reshape_does_not_depend_on_the_numeric_value_of_the_index(seed):
+def test_reshape_does_not_depend_on_the_numeric_value_of_the_index(seed, engine):
     """Shifting every index label by a constant changes the ``index`` column by
     that constant and nothing else."""
     log, kwargs = corpus.fuzz_reshape_case(seed)
@@ -735,10 +744,10 @@ def test_reshape_does_not_depend_on_the_numeric_value_of_the_index(seed):
         pytest.skip("not an integer index")
     shift = 1_000
 
-    expected = corpus.fuzz_outcome(seed)
+    expected = corpus.fuzz_outcome(seed, {"engine": engine})
     moved = log.copy()
     moved.index = moved.index + shift
-    actual = call(corpus.reshape_for_animations, moved, **kwargs)
+    actual = call(corpus.reshape_for_animations, moved, **kwargs, engine=engine)
 
     if expected["kind"] == "ok" and actual["kind"] == "ok":
         actual["value"]["index"] = actual["value"]["index"] - shift
