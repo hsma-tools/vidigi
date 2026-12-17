@@ -412,16 +412,20 @@ def _register_start_log_callback(
     path in both `VidigiStore`/`VidigiPriorityStore`) - so appending here, immediately after
     the event is created and before it's returned to the caller, reliably fires once the item
     is actually granted, with `env.now` at that moment being the true grant time (not the
-    request time). If the request is later cancelled via `cancel_get()`, the event is removed
-    from its queue and `.succeed()` is never called on it, so this callback never fires - no
-    phantom "start" is logged for a request that was given up on.
+    request time). If the request is later cancelled via `cancel_get()` while still queued,
+    the event is removed from its queue and `.succeed()` is never called on it, so this
+    callback never fires. If it was granted in the same instant it is cancelled,
+    `cancel_get()` flags the event `_vidigi_cancelled` and the callback skips it - either
+    way no phantom "start" is logged for a request that was given up on.
 
     Returns the callback so a caller can detach it (`get_event.callbacks.remove(...)`) if it
     later decides the request was abandoned - see `_StoreRequest.__exit__`.
     """
 
     def _on_grant(triggered_event):
-        if not triggered_event.ok:
+        if not triggered_event.ok or getattr(
+            triggered_event, "_vidigi_cancelled", False
+        ):
             return
         kwargs = _resource_use_log_kwargs(
             store,
@@ -550,6 +554,25 @@ def _handle_unawaited_request(
     else:
         # Still queued - drop it so it is never granted to the departed entity.
         cancel_get(get_event)
+
+
+def _release_granted_but_uncollected(get_event, return_item):
+    """Hand back a unit granted to a get event that its process will never collect.
+
+    Called from `cancel_get`'s "not in the queue" branch. A get that was granted in the same
+    simulated instant its owner gave up (`yield req | env.timeout(patience)`) has been
+    *triggered* - the item sits in `.value` and the event has left the queue - but not yet
+    *processed*, so the owner saw `req not in result` and the unit would never be returned.
+    An already *processed* event is left alone: its process received the item and returning
+    it stays the caller's job (see `cancel_get`'s docstring).
+
+    Flags the event so the start-of-use log callback and the `request()` context manager's
+    `__exit__` both treat it as cancelled - otherwise the former logs a phantom
+    `resource_use` for the entity that left, and the latter returns the unit a second time.
+    """
+    if get_event.triggered and not get_event.processed and get_event.ok:
+        get_event._vidigi_cancelled = True
+        return_item(get_event.value)
 
 
 # \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\#
@@ -1015,10 +1038,15 @@ class VidigiStore:
 
         Useful for modelling reneging, where an entity gives up waiting.
 
-        Note that if the request has already been fulfilled, the item has
-        already left the store. Cancelling does not put it back, so the caller
-        should return it with `put()` in that case - pass the item the get event
-        yielded, not the get event itself, or `put()` raises `TypeError`.
+        If the request was granted in the very same instant it is cancelled (e.g. a
+        release and a patience timeout landing on the same time), the unit is returned
+        to the store automatically - the entity never received it, so there is nothing
+        for you to return, and you should not use the event's value afterwards.
+
+        If the request has already been *processed* - the entity received the item -
+        cancelling does not put it back, so the caller should return it with `put()` in
+        that case - pass the item the get event yielded, not the get event itself, or
+        `put()` raises `TypeError`.
 
         Parameters
         ----------
@@ -1031,10 +1059,22 @@ class VidigiStore:
             # and placed in the queue. This class wraps a simpy.Store rather
             # than subclassing it, so the queue lives on the wrapped store.
             self.store.get_queue.remove(get_event)
+            get_event._vidigi_cancelled = True
         except ValueError:
-            # This can happen if the request was already fulfilled between the
-            # timeout and the cancellation call. It's safe to ignore.
-            pass
+            # Not queued any more: either already processed (safe to ignore - the
+            # caller holds the item) or granted but not yet processed, in which case
+            # the unit would otherwise be lost.
+            _release_granted_but_uncollected(get_event, self._return_uncollected)
+
+    def _return_uncollected(self, item):
+        """Return a unit via the raw store (no auto-logging), keeping the over-capacity guard."""
+        _reject_over_capacity_return(
+            self,
+            available=len(self.store.items),
+            waiting=len(self.store.get_queue),
+            enforce=True,
+        )
+        self.store.put(item)
 
     @property
     def items(self):
@@ -1167,6 +1207,10 @@ class _StoreRequest:
         return self.get_event
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        # The request was given up on via `store.cancel_get(req)` (reneging) - nothing is
+        # held, and a granted-but-uncollected unit was already returned by `cancel_get`.
+        if getattr(self.get_event, "_vidigi_cancelled", False):
+            return False
         # If the get event has been processed and we have an item, put it back. This runs
         # whether or not an exception was raised during resource use (Python always calls
         # __exit__ on the way out of the `with` block), so the end-log fires unconditionally
@@ -1905,8 +1949,14 @@ class VidigiPriorityStore:
         """
         Cancels a pending get request by removing it from the queue.
 
-        Useful for modelling reneging. If the request was already fulfilled, the
-        item has left the store; return it with `return_item()` / `put()`, passing
+        Useful for modelling reneging. If the request was granted in the very same
+        instant it is cancelled (e.g. a release and a patience timeout landing on the
+        same time), the unit is returned to the store automatically - the entity never
+        received it, so there is nothing for you to return, and you should not use the
+        event's value afterwards.
+
+        If the request has already been *processed* - the entity received the item -
+        the item has left the store; return it with `return_item()` / `put()`, passing
         the item the get event yielded (not the get event itself, which raises
         `TypeError`).
         """
@@ -1914,13 +1964,17 @@ class VidigiPriorityStore:
             # The get_event is the SimPy event object that was created
             # and placed in the queue.
             self.get_queue.remove(get_event)
+            get_event._vidigi_cancelled = True
             # You might want to add a print statement for debugging:
             # print(f"{self.env.now}: Successfully cancelled and removed a get request from the queue.")
         except ValueError:
-            # This can happen if the request was already fulfilled between the
-            # timeout and the cancellation call. It's safe to ignore.
-            # print(f"{self.env.now}: Attempted to cancel a request that was no longer in the queue (likely already fulfilled).")
-            pass
+            # Not queued any more: either already processed (safe to ignore - the
+            # caller holds the item) or granted but not yet processed, in which case
+            # the unit would otherwise be lost.
+            _release_granted_but_uncollected(
+                get_event,
+                lambda item: self._return_item_raw(item, enforce_capacity=True),
+            )
 
     @property
     def capacity(self):
@@ -2055,6 +2109,10 @@ class _OptimizedStoreRequest:
         return self.get_event
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        # The request was given up on via `store.cancel_get(req)` (reneging) - nothing is
+        # held, and a granted-but-uncollected unit was already returned by `cancel_get`.
+        if getattr(self.get_event, "_vidigi_cancelled", False):
+            return False
         # If the get event has been processed and we have an item, put it back. This runs
         # whether or not an exception was raised during resource use (Python always calls
         # __exit__ on the way out of the `with` block), so the end-log fires unconditionally

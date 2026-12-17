@@ -1,6 +1,10 @@
 
 # 2.1.0
 
+### ⚠️ Breaking changes
+
+- Bug fix that changes results: `VidigiStore` / `VidigiPriorityStore` `.cancel_get()` used to lose a resource unit for good when the request was granted in the same simulated instant its owner gave up on it. That bug is fixed, and the unit is now returned. It is listed here because a model that was hitting the bug - one that models reneging with integer, rounded or otherwise deterministic times, so a release and a patience timeout can land on the same instant - was running with a shrinking resource pool, and will now give different results with no change to its code. Models whose times are continuous are unaffected
+
 ### New features
 
 - `reshape_for_animations` has a new vectorised `engine="numpy"`, now the default, which builds every snapshot in one pass instead of re-filtering and re-sorting the whole event log once per snapshot. The original implementation remains available as `engine="pandas"`
@@ -25,6 +29,27 @@
     - Core fields (`entity_id`, `event_type`, `event`, `time`, `run_number`, `timestamp`, `resource_id`) cannot be declared, and `backfill_entity_attributes=True` without `entity_attributes` raises `ValueError`. Rows loaded with `from_csv` are not changed
     - The default `None` is a no-op: the log is identical to omitting it, and nothing changes for existing callers
     - `example_3_simplest_case_priority_resource` and `example_7_simplest_case_priority_resource_storewrapper` now log with `EventLogger`, recording priority once on arrival (example 7 lets the store log treatment start/end); their event logs now use the standard `entity_id` / `run_number` column names and a `priority` column in place of `patient` / `run` / `pathway`. `feat_event_logger` gains a section on it
+
+### Fixes
+
+- **BREAKING:** Fixed a bug where `cancel_get` permanently lost a resource unit when the request was granted in the same simulated instant it was cancelled
+    - Why this is listed as breaking: it is a correction, not a feature, but a model that was hitting the bug has been running with a shrinking pool, so fixing it changes its results without the caller changing any code
+    - The pattern is `result = yield req | env.timeout(patience)` followed by `store.cancel_get(req)` when `req not in result`. If a unit is handed over at exactly the moment the patience timeout fires, the request has been granted (the unit is in `req.value`) but the entity never receives it, because it is not yet in `result`. `cancel_get` found nothing queued to remove and did nothing, so the unit was never returned. Each such event shrank the pool by one for the rest of the run; given enough of them the pool emptied, every later entity reneged, and nothing raised an error. `cancel_get` now returns the unit to the store
+    - This needs a release and a patience timeout on the same instant, so it depends on how times are generated. In a test run (3 units, 50 runs of 2,000 arrivals) it damaged the pool in every run with integer times, in 34 to 50 of 50 with times rounded to 0.1, and in none with continuous times. Models drawing from continuous distributions (such as the `sim_tools` distributions most examples use) are unaffected, and `feat_repeating_overlay` produces an identical event log
+    - Both store types were affected, although which orders of events produce the tie differs between them
+    - A request that has already been *processed* (the entity received the unit) is unchanged: `cancel_get` still does not return it, and you return it with `put()` / `return_item()` as before
+    - If you worked around the loss by calling `put(req.value)` yourself before `cancel_get`, remove that. Returning the unit twice now raises the existing "returned twice" `ValueError` rather than silently growing the pool
+    - With `logger=` and `entity_id=`, a request cancelled this way no longer logs a `resource_use` row for the entity that left, which had no matching `resource_use_end`
+- Reneging inside a `with store.request() as req:` block no longer emits a false "request was never awaited" warning
+    - Calling `cancel_get(req)` inside the block marks the request as given up on, so leaving the block does nothing further. Previously the block mistook it for an abandoned request and warned, and when the unit had been granted in the same instant it would also have tried to return it a second time
+
+### Testing
+
+- Test count 1355 -> 2042 (collected locally with streamlit installed, which CI does not have, so CI's own totals are lower)
+    - Reneging is now tested at the exact instant a request is granted and cancelled, which previously went unexercised because the existing reneging tests used times that never tied. The tests assert that the unit comes back, that later entities are still served, that no phantom `resource_use` row is logged, and that the context-manager form neither double-returns nor warns, for both store types. They guard against a pool silently shrinking
+    - New parity tests hold the `numpy` and `pandas` reshape engines to each other on a corpus of awkward logs (shuffled and duplicated index labels, tied times, NaN events and times, missing departures, string IDs, warm-ups, overflow caps), on random logs, and with the numpy engine forced to work in many tiny blocks so the block boundaries are exercised. They guard against the two engines drifting apart, and against output quietly changing when the engine is swapped
+    - A harness in `dev/engine_baseline.py` compares the corpus's output with that of the released 2.0.0, as a release gate
+    - The numpy engine is also run against a simulated 32-bit `intp`, as in Pyodide, to catch integer-width mistakes that a 64-bit machine would not reveal
 
 # 2.0.0
 
