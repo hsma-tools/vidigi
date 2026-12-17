@@ -626,3 +626,194 @@ def test_read_pickle_rejects_the_wrong_type(tmp_path):
 
     with pytest.raises(TypeError, match="not a EventLogger"):
         EventLogger.read_pickle(path)
+
+
+# --------------------------------------------------------------------------- #
+# entity_attributes / backfill_entity_attributes
+# --------------------------------------------------------------------------- #
+
+
+def _rows(logger):
+    """Logged rows with unset (None) fields dropped, compared whole."""
+    return [{k: v for k, v in row.items() if v is not None} for row in logger.get_log()]
+
+
+def _row(entity_id, event_type, event, time, run_number=1, **fields):
+    return {
+        "entity_id": entity_id,
+        "event_type": event_type,
+        "event": event,
+        "time": float(time),
+        "run_number": run_number,
+        **fields,
+    }
+
+
+def test_entity_attribute_is_carried_onto_every_later_row():
+    """Logged once on arrival, it reaches every kind of row logged afterwards."""
+    logger = EventLogger(run_number=1, entity_attributes=["priority"])
+    logger.log_arrival(entity_id=1, time=0, priority=2)
+    logger.log_queue(entity_id=1, event="wait", time=0)
+    logger.log_resource_use_start(entity_id=1, resource_id=1, event="treat", time=2)
+    logger.log_resource_use_end(entity_id=1, resource_id=1, event="treated", time=4)
+    logger.log_custom_event(entity_id=1, event_type="note", event="noted", time=4)
+    logger.log_departure(entity_id=1, time=5)
+
+    assert _rows(logger) == [
+        _row(1, "arrival_departure", "arrival", 0, priority=2),
+        _row(1, "queue", "wait", 0, priority=2),
+        _row(1, "resource_use", "treat", 2, resource_id=1, priority=2),
+        _row(1, "resource_use_end", "treated", 4, resource_id=1, priority=2),
+        _row(1, "note", "noted", 4, priority=2),
+        _row(1, "arrival_departure", "depart", 5, priority=2),
+    ]
+
+
+def test_later_entity_attribute_value_replaces_it_from_then_on():
+    """Re-triage: the new value applies from its own row forwards, not before."""
+    logger = EventLogger(run_number=1, entity_attributes=["priority"])
+    logger.log_arrival(entity_id=1, time=0, priority=2)
+    logger.log_queue(entity_id=1, event="wait", time=0)
+    logger.log_queue(entity_id=1, event="retriaged", time=3, priority=1)
+    logger.log_departure(entity_id=1, time=5)
+
+    assert [row.get("priority") for row in _rows(logger)] == [2, 2, 1, 1]
+
+
+def test_entity_attribute_only_applies_after_it_is_first_logged():
+    """Without backfill, rows before the first value stay without it."""
+    logger = EventLogger(run_number=1, entity_attributes=["priority"])
+    logger.log_arrival(entity_id=1, time=0)
+    logger.log_queue(entity_id=1, event="triage", time=2, priority=1)
+    logger.log_departure(entity_id=1, time=5)
+
+    assert _rows(logger) == [
+        _row(1, "arrival_departure", "arrival", 0),
+        _row(1, "queue", "triage", 2, priority=1),
+        _row(1, "arrival_departure", "depart", 5, priority=1),
+    ]
+
+
+def test_undeclared_extra_fields_are_not_carried():
+    logger = EventLogger(run_number=1, entity_attributes=["priority"])
+    logger.log_arrival(entity_id=1, time=0, priority=2, arrival_mode="ambulance")
+    logger.log_departure(entity_id=1, time=5)
+
+    assert _rows(logger)[1] == _row(1, "arrival_departure", "depart", 5, priority=2)
+
+
+def test_entity_attributes_are_kept_per_entity_and_per_run():
+    """Another entity, or the same entity id in another run, carries nothing."""
+    logger = EventLogger(run_number=1, entity_attributes=["priority"])
+    logger.log_arrival(entity_id=1, time=0, priority=2)
+    logger.log_arrival(entity_id=2, time=1)
+    logger.log_arrival(entity_id=1, time=0, run_number=2)
+    logger.log_departure(entity_id=1, time=5)
+
+    assert _rows(logger) == [
+        _row(1, "arrival_departure", "arrival", 0, priority=2),
+        _row(2, "arrival_departure", "arrival", 1),
+        _row(1, "arrival_departure", "arrival", 0, run_number=2),
+        _row(1, "arrival_departure", "depart", 5, priority=2),
+    ]
+
+
+def test_pathway_can_be_carried():
+    logger = EventLogger(run_number=1, entity_attributes=["pathway"])
+    logger.log_arrival(entity_id=1, time=0, pathway="fast_track")
+    logger.log_departure(entity_id=1, time=5)
+
+    assert _rows(logger)[1] == _row(
+        1, "arrival_departure", "depart", 5, pathway="fast_track"
+    )
+
+
+@pytest.mark.parametrize("field", ["entity_id", "event", "time", "resource_id"])
+def test_core_fields_cannot_be_entity_attributes(field):
+    with pytest.raises(ValueError, match=f"core event fields: \\['{field}'\\]"):
+        EventLogger(entity_attributes=["priority", field])
+
+
+def test_no_entity_attributes_is_a_no_op():
+    def build(**kwargs):
+        logger = EventLogger(run_number=1, **kwargs)
+        logger.log_arrival(entity_id=1, time=0, priority=2)
+        logger.log_queue(entity_id=1, event="wait", time=1)
+        logger.log_departure(entity_id=1, time=5)
+        return logger.get_log()
+
+    assert build(entity_attributes=None) == build()
+    assert "priority" not in build()[1]
+
+
+def test_rejected_row_does_not_change_carried_values():
+    """A row that fails validation is not logged, so it must not start carrying."""
+    logger = EventLogger(run_number=1, entity_attributes=["priority"])
+    with pytest.raises(ValueError, match="Invalid event data"):
+        logger.log_queue(entity_id=1, event="bad", time="not a time", priority=1)
+    logger.log_queue(entity_id=1, event="ok", time=1)
+
+    assert _rows(logger) == [_row(1, "queue", "ok", 1)]
+
+
+def test_backfill_writes_the_first_value_onto_earlier_rows_only():
+    """The first value goes back over earlier rows; a later change stays forward."""
+    logger = EventLogger(
+        run_number=1, entity_attributes=["priority"], backfill_entity_attributes=True
+    )
+    logger.log_arrival(entity_id=1, time=0)
+    logger.log_queue(entity_id=1, event="wait", time=0)
+    logger.log_arrival(entity_id=2, time=1)
+    logger.log_queue(entity_id=1, event="triage", time=2, priority=1)
+    logger.log_queue(entity_id=1, event="retriage", time=4, priority=3)
+    logger.log_departure(entity_id=1, time=6)
+
+    assert _rows(logger) == [
+        _row(1, "arrival_departure", "arrival", 0, priority=1),
+        _row(1, "queue", "wait", 0, priority=1),
+        _row(2, "arrival_departure", "arrival", 1),  # another entity: untouched
+        _row(1, "queue", "triage", 2, priority=1),
+        _row(1, "queue", "retriage", 4, priority=3),
+        _row(1, "arrival_departure", "depart", 6, priority=3),
+    ]
+
+
+def test_backfill_keeps_runs_apart():
+    logger = EventLogger(
+        run_number=1, entity_attributes=["priority"], backfill_entity_attributes=True
+    )
+    logger.log_arrival(entity_id=1, time=0, run_number=2)
+    logger.log_arrival(entity_id=1, time=0)
+    logger.log_queue(entity_id=1, event="triage", time=2, priority=1)
+
+    assert [row.get("priority") for row in _rows(logger)] == [None, 1, 1]
+
+
+def test_backfill_needs_entity_attributes():
+    with pytest.raises(ValueError, match="needs `entity_attributes`"):
+        EventLogger(backfill_entity_attributes=True)
+
+
+def test_from_csv_resets_carried_state():
+    """A loaded log replaces the old one, so nothing carries or backfills across."""
+    logger = EventLogger(
+        run_number=1, entity_attributes=["priority"], backfill_entity_attributes=True
+    )
+    logger.log_arrival(entity_id=1, time=0, priority=2)
+    logger.from_csv(
+        pd.DataFrame(
+            {
+                "entity_id": [1],
+                "event_type": ["arrival_departure"],
+                "event": ["arrival"],
+                "time": [0.0],
+            }
+        )
+    )
+    logger.log_queue(entity_id=1, event="wait", time=1)
+    logger.log_queue(entity_id=1, event="triage", time=2, priority=1)
+
+    # The loaded row is never backfilled, and the pre-load value (2) is gone: "wait"
+    # is backfilled with triage's 1 because it was logged after the load. Without the
+    # reset, "wait" would carry the stale 2 (and triage's 1 would not count as new).
+    assert [row.get("priority") for row in logger.get_log()] == [None, 1, 1]

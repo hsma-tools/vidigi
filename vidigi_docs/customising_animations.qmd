@@ -195,8 +195,14 @@ animate_activity_log(
 Anything not in the map keeps the entity's normal icon, so a partial map such as
 `{1: "🚨"}` overrides just the values you care about. The icon follows the value
 on the entity's latest event, so it changes if the value does - which means the
-column should be logged on **every** event of an entity's journey, not only at
-arrival, or the icon reverts to the normal one wherever it is missing.
+column has to be present on **every** event of an entity's journey, not only at
+arrival, or the icon reverts to the normal one wherever it is missing. With
+`EventLogger`, the easy way is to log it once and let the logger carry it:
+
+```python
+logger = EventLogger(env=env, run_number=1, entity_attributes=["priority"])
+logger.log_arrival(entity_id=patient.id, priority=1)  # carried onto every later row
+```
 
 Map keys have to equal the column's values: `1` matches `1` and `1.0`, but the
 string `"1"` does not, and a key that matches nothing raises a warning listing the

@@ -1969,6 +1969,52 @@ def test_animate_activity_log_forwards_entity_icon_map(
     assert set(mapped_text) - {"🚨"}
 
 
+@pytest.mark.parametrize("carry", [True, False])
+def test_entity_icon_map_uses_priority_logged_only_on_arrival(
+    basic_event_position_df, carry
+):
+    """With `entity_attributes`, a value logged once on arrival drives the icon.
+
+    Entity 2 is priority 1, logged on its arrival row only. While it waits in the
+    queue the latest row is the queue row, so without carrying the icon map has
+    nothing to read there - the contrast case proves the carried value is what
+    makes the difference.
+    """
+    from vidigi.logging import EventLogger
+
+    logger = EventLogger(
+        run_number=1, entity_attributes=["priority"] if carry else None
+    )
+    for entity_id, arrive, depart, priority in [(1, 0, 25, 2), (2, 5, 35, 1)]:
+        logger.log_arrival(entity_id=entity_id, time=arrive, priority=priority)
+        # Entity 1 also logs priority on its queue row, so the column survives into
+        # the drawn rows even without carrying; only entity 2 depends on the carry.
+        queue_fields = {"priority": priority} if entity_id == 1 else {}
+        logger.log_queue(
+            entity_id=entity_id, event="waiting", time=arrive, **queue_fields
+        )
+        logger.log_departure(entity_id=entity_id, time=depart)
+
+    fig = animate_activity_log(
+        logger,
+        basic_event_position_df,
+        limit_duration=40,
+        entity_icon_by="priority",
+        entity_icon_map={1: "🚨"},
+    )
+
+    frames_with_siren = [
+        frame.name
+        for frame in fig.frames
+        if any(
+            "🚨" in list(trace.text) for trace in frame.data if trace.text is not None
+        )
+    ]
+    # Entity 2 is queued at snapshots 10, 20 and 30, and drawn at the exit at 40
+    # after departing at 35 - the depart row carries the priority too.
+    assert frames_with_siren == (["10", "20", "30", "40"] if carry else [])
+
+
 def _three_step_priority_figure(log, event_position_df, **positioning_kwargs):
     """The route examples 3 and 7 used before `entity_icon_by`: hand-edit `icon`."""
     reshaped = reshape_for_animations(log, every_x_time_units=10, limit_duration=50)

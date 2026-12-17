@@ -440,7 +440,46 @@ class EventLogger:
         given, every `log_*` call below may omit `run_number` - it is filled
         in from this value. Without it, `run_number` is left off events
         unless supplied per-call.
+    entity_attributes : iterable of str, optional
+        Names of extra fields that describe the entity rather than a single
+        event - e.g. ``["priority"]``. Log one as an ordinary extra field,
+        typically on arrival (``log_arrival(entity_id=1, priority=2)``), and it
+        is carried onto every row logged for that entity afterwards, including
+        rows auto-logged by `VidigiStore` / `VidigiPriorityStore`. Logging a new
+        value later (e.g. after re-triage) replaces it from that row on, and a
+        value passed explicitly on a row always wins on that row.
+
+        Carrying follows the order rows are logged in, which is time order in a
+        discrete-event model. An entity is identified by its `entity_id` and
+        `run_number` together. A value cannot be cleared by passing ``None``
+        (the logging helpers drop ``None`` values). Rows loaded with `from_csv`
+        are not touched. Core fields (``entity_id``, ``event_type``, ``event``,
+        ``time``, ``run_number``, ``timestamp``, ``resource_id``) cannot be
+        carried and raise `ValueError`; ``pathway`` can. Default ``None``
+        carries nothing.
+    backfill_entity_attributes : bool, default=False
+        If True, the *first* value logged for an `entity_attributes` field is
+        also written onto that entity's earlier rows, so a value only known
+        part-way through (priority assigned at triage, say) is on every row.
+        Later changes still only apply forwards. Earlier rows are changed in
+        place, so a list already obtained from `get_log()` / `log` changes too;
+        a `to_dataframe()` taken earlier does not. This shows a value before the
+        model knew it: useful for analysis, but leave it off to animate the
+        moment a value is assigned. Requires `entity_attributes`.
     """
+
+    # Fields that identify or place a row - carrying them would be meaningless.
+    _UNCARRIABLE_FIELDS = frozenset(
+        {
+            "entity_id",
+            "event_type",
+            "event",
+            "time",
+            "run_number",
+            "timestamp",
+            "resource_id",
+        }
+    )
 
     def __init__(
         self,
@@ -450,6 +489,8 @@ class EventLogger:
         *,
         scenario: Any = None,
         label: str | None = None,
+        entity_attributes: Sequence[str] | None = None,
+        backfill_entity_attributes: bool = False,
     ):
         self.event_model = event_model
         self.env = env  # Optional simulation env with .now
@@ -461,6 +502,26 @@ class EventLogger:
         self.scenario = scenario
         self.label = label
         self._log: list[dict] = []
+
+        self.entity_attributes = (
+            tuple(entity_attributes) if entity_attributes is not None else ()
+        )
+        uncarriable = sorted(set(self.entity_attributes) & self._UNCARRIABLE_FIELDS)
+        if uncarriable:
+            raise ValueError(
+                f"`entity_attributes` cannot include core event fields: {uncarriable}. "
+                "These identify or place each row, so there is nothing to carry."
+            )
+        if backfill_entity_attributes and not self.entity_attributes:
+            raise ValueError(
+                "`backfill_entity_attributes=True` needs `entity_attributes` - name the "
+                "fields to carry, e.g. entity_attributes=['priority']."
+            )
+        self.backfill_entity_attributes = backfill_entity_attributes
+        # {(run_number, entity_id): {field: value}} - the value each entity carries.
+        self._carried: dict = {}
+        # {(run_number, entity_id): [positions in _log]} - only kept for backfill.
+        self._entity_rows: dict = {}
 
     def __getstate__(self):
         # The simulation environment (a simpy/salabim `Environment`) holds live
@@ -485,12 +546,41 @@ class EventLogger:
             if self.run_number is not None:
                 event_data["run_number"] = self.run_number
 
+        # `getattr` defaults: a logger pickled before `entity_attributes` existed
+        # has none of this state, and carries nothing.
+        entity_attributes = getattr(self, "entity_attributes", ())
+        if entity_attributes:
+            key = (event_data.get("run_number"), event_data.get("entity_id"))
+            carried = self._carried.get(key, {})
+            # Fields this entity has never had a value for, logged on this row -
+            # the only ones a backfill writes onto earlier rows.
+            first_seen = {}
+            for name in entity_attributes:
+                if name in event_data:
+                    if name not in carried:
+                        first_seen[name] = event_data[name]
+                elif name in carried:
+                    event_data[name] = carried[name]
+
         try:
             event = self.event_model.model_validate(event_data, context=context or {})
         except Exception as e:
             raise ValueError(f"Invalid event data: {e}")
 
         self._log.append(event.model_dump())
+
+        # Only once the row is in the log, so a rejected row changes nothing.
+        if entity_attributes:
+            carried = self._carried.setdefault(key, {})
+            for name in entity_attributes:
+                if name in event_data:
+                    carried[name] = event_data[name]
+            if self.backfill_entity_attributes:
+                positions = self._entity_rows.setdefault(key, [])
+                if first_seen:
+                    for position in positions:
+                        self._log[position].update(first_seen)
+                positions.append(len(self._log) - 1)
 
     #################################################################
     # Logging Helper Functions                                      #
@@ -838,6 +928,9 @@ class EventLogger:
         # left the logger in a state where iteration walked column names, truthiness
         # checks raised, and JSON export failed.
         self._log = df.to_dict("records")
+        # Carried values and row positions belonged to the log just replaced.
+        self._carried = {}
+        self._entity_rows = {}
 
     ####################################################
     # Summarising Logs                                 #

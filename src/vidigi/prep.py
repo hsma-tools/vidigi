@@ -1314,7 +1314,11 @@ def generate_animation_df(
             f"Available columns: "
             f"{sorted(str(c) for c in full_entity_df.columns)}. "
             f"This is usually a column carried straight through from your event log "
-            f"(e.g. 'priority', 'pathway')."
+            f"(e.g. 'priority', 'pathway'). If it is on your event log, it is only on "
+            f"rows that are never drawn - typically arrival rows, which are never an "
+            f"entity's latest event at a snapshot. Log it on every event, or use "
+            f"`EventLogger(entity_attributes=['{entity_icon_by}'])` to carry it onto "
+            f"later rows."
         )
 
     # A duplicated event in `event_position_df` fans every snapshot of that event
