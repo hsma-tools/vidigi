@@ -2148,6 +2148,8 @@ def animate_activity_log(
     frame_transition_duration: int = 600,  # milliseconds
     debug_mode: bool = False,
     custom_entity_icon_list: list[str] | None = None,
+    entity_icon_by: str | None = None,
+    entity_icon_map: dict | None = None,
     debug_write_intermediate_objects: bool = False,
     background_image_opacity: float = 0.5,
     overflow_text_color: str = "black",
@@ -2435,6 +2437,18 @@ def animate_activity_log(
     custom_entity_icon_list: list, optional
         If given, overrides the default list of emojis used to represent
         entities
+    entity_icon_by : str, optional
+        Name of a column on your event log - e.g. 'priority' - whose value picks
+        each entity's icon via `entity_icon_map`. Must be passed together with
+        it. Resolved per snapshot (the value on the entity's latest event), so
+        the column should be logged on every event of the journey, not only at
+        arrival. See `generate_animation_df` for the full detail.
+    entity_icon_map : dict, optional
+        Maps values of `entity_icon_by` to an icon, e.g.
+        ``{1: "!!", 2: "!"}``. A missing or unmapped value keeps the entity's
+        normal icon (from `custom_entity_icon_list` or the default list), so a
+        partial map overrides just the values you name. A key that matches no
+        value in the data raises a `UserWarning`.
     debug_write_intermediate_objects : bool, optional
         If `True`, writes intermediate data objects (for example, the reshaped
         event log and positional dataframe) to CSV files in the current working
@@ -2627,6 +2641,8 @@ def animate_activity_log(
         queue_direction=queue_direction,
         debug_mode=debug_mode,
         custom_entity_icon_list=custom_entity_icon_list,
+        entity_icon_by=entity_icon_by,
+        entity_icon_map=entity_icon_map,
         time_col_name=time_col_name,
         entity_col_name=entity_col_name,
         event_type_col_name=event_type_col_name,

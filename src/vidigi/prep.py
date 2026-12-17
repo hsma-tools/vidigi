@@ -1080,6 +1080,8 @@ def generate_animation_df(
     debug_mode: bool = False,
     custom_entity_icon_list: list[str] | None = None,
     include_fun_emojis: bool = False,
+    entity_icon_by: str | None = None,
+    entity_icon_map: dict | None = None,
     save_intermediate_outputs: bool | str | None = False,
     minimize_output_df=_UNSET,
     run_col_name: str | None = "auto",
@@ -1154,6 +1156,29 @@ def generate_animation_df(
     include_fun_emojis : bool, default=False
         If True, include the more 'fun' emojis, such as Santa Claus. Ignored if a custom entity icon list
         is passed.
+    entity_icon_by : str, optional
+        Name of a column on `full_entity_df` - typically one carried straight
+        through from your event log, such as 'priority' or 'pathway' - whose value
+        picks the entity's icon via `entity_icon_map`. Must be given together with
+        `entity_icon_map`. Default `None`.
+
+        Resolved per snapshot, like `entity_colour_by` on `generate_animation`: each
+        row uses the value on the entity's latest event at that snapshot, so an
+        entity whose value changes mid-journey changes icon at that point. This also
+        means the column has to be logged on every event of the entity's journey, not
+        only at arrival - on a row where it is missing (NaN) the entity shows its
+        normal icon instead.
+    entity_icon_map : dict, optional
+        Maps values of `entity_icon_by` to the icon to show for them, e.g.
+        ``{1: "!!", 2: "!"}``. A value that is missing or not in the map keeps the
+        entity's normal icon (from `custom_entity_icon_list`, or the default list),
+        so a partial map acts as an override for just the values you care about.
+        Keys must equal the column's values: an integer key matches a float value
+        (``1`` matches ``1.0``), but a string key ``"1"`` does not match either. A
+        key that matches no value in the data raises a `UserWarning`. The values are
+        whatever `entity_icon_font` expects - emoji by default, or codepoints /
+        ligature names when an icon font is in use. The `+ n more` / gauge overflow
+        label is never replaced.
     save_intermediate_outputs: bool or str, optional
         For debugging purposes.
         If True or a string, output a series of csvs with intermediate transformed dataframes.
@@ -1250,7 +1275,9 @@ def generate_animation_df(
       `reshape_for_animations`, so a multi-replication log is caught here as well as
       there.
     - The function handles both queuing and resource use events differently.
-    - It assigns unique icons to entities for visualization.
+    - It assigns unique icons to entities for visualization. Pass `entity_icon_by` and
+      `entity_icon_map` to override those icons for particular values of a column
+      (e.g. a high-priority icon) without editing the output by hand.
     - Queues can be wrapped to multiple rows if they exceed a specified length.
     - The function adds a visual indicator for additional entities when exceeding the snapshot limit.
     - If an event is ever an entity's most-recently-logged step at a rendered snapshot
@@ -1272,6 +1299,23 @@ def generate_animation_df(
     _check_single_run(
         full_entity_df, run_col_name=run_col_name, frame_arg="full_entity_df"
     )
+
+    if (entity_icon_by is None) != (entity_icon_map is None):
+        raise ValueError(
+            "`entity_icon_by` and `entity_icon_map` must be passed together: the "
+            "first names the column to read, the second says which icon each of its "
+            f"values gets. Got entity_icon_by={entity_icon_by!r}, "
+            f"entity_icon_map={entity_icon_map!r}."
+        )
+
+    if entity_icon_by is not None and entity_icon_by not in full_entity_df.columns:
+        raise ValueError(
+            f"`entity_icon_by='{entity_icon_by}'` is not a column on `full_entity_df`. "
+            f"Available columns: "
+            f"{sorted(str(c) for c in full_entity_df.columns)}. "
+            f"This is usually a column carried straight through from your event log "
+            f"(e.g. 'priority', 'pathway')."
+        )
 
     # A duplicated event in `event_position_df` fans every snapshot of that event
     # out to multiple positions on the merge below; identical coordinates for
@@ -1601,6 +1645,40 @@ def generate_animation_df(
         ),
         on=entity_col_name,
     )
+
+    # `entity_icon_by` / `entity_icon_map`: override the base icon per row, by that
+    # row's value in the named column. Done straight after the base icon is merged
+    # on, and before the overflow / phantom / spawn blocks below, so each of those
+    # sees the final icon: overflow rows are rewritten to `+ n more` / a gauge
+    # afterwards (so the map can never replace them - which is why this must stay
+    # ahead of that block), phantom rows are overwritten with `PHANTOM_ICON`, and a
+    # spawn row copies its entity's first drawn row, so it arrives already wearing
+    # the mapped icon. A missing or unmapped value maps to NaN and keeps the base
+    # icon via `fillna`.
+    if entity_icon_by is not None:
+        _icon_by_values = full_entity_df_plus_pos[entity_icon_by]
+
+        _unmatched_keys = [
+            key for key in entity_icon_map if not (_icon_by_values == key).any()
+        ]
+        if _unmatched_keys:
+            _present = list(_icon_by_values.dropna().unique())
+            _shown = ", ".join(repr(v) for v in _present[:10])
+            if len(_present) > 10:
+                _shown += ", ..."
+            warnings.warn(
+                f"`entity_icon_map` keys {_unmatched_keys!r} match no value of "
+                f"`entity_icon_by='{entity_icon_by}'` in the animated window, so "
+                f"they have no effect. Values present: [{_shown}]. Keys must "
+                f"equal the column's values - e.g. the string '1' does not match "
+                f"the number 1.",
+                UserWarning,
+                stacklevel=3,
+            )
+
+        full_entity_df_plus_pos["icon"] = _icon_by_values.map(entity_icon_map).fillna(
+            full_entity_df_plus_pos["icon"]
+        )
 
     if "additional" in full_entity_df_plus_pos.columns:
         exceeded_snapshot_limit = full_entity_df_plus_pos[

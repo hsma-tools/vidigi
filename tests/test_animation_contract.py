@@ -1928,6 +1928,141 @@ def test_animate_activity_log_forwards_bgcolors(
     assert fig.layout.paper_bgcolor == "rgba(0,0,0,0)"
 
 
+def test_animate_activity_log_forwards_entity_icon_map(
+    simple_queue_log, basic_event_position_df
+):
+    """`entity_icon_by` / `entity_icon_map` must reach generate_animation_df.
+
+    Entity 2 is the only priority-1 entity, so it is the only one that may be drawn
+    with the mapped glyph - checking the rest still show their normal icons proves
+    the map is applied per value, not to everyone.
+    """
+    log = simple_queue_log.assign(
+        priority=simple_queue_log["entity_id"].map({1: 2, 2: 1, 3: 2})
+    )
+
+    default_fig = animate_activity_log(log, basic_event_position_df, limit_duration=50)
+    fig = animate_activity_log(
+        log,
+        basic_event_position_df,
+        limit_duration=50,
+        entity_icon_by="priority",
+        entity_icon_map={1: "🚨"},
+    )
+
+    def _all_text(figure):
+        return [
+            text
+            for frame in figure.frames
+            for trace in frame.data
+            if trace.text is not None
+            for text in trace.text
+        ]
+
+    mapped_text = _all_text(fig)
+    default_text = _all_text(default_fig)
+
+    assert "🚨" in mapped_text
+    assert "🚨" not in default_text
+    # Entities 1 and 3 are unmapped, so every other glyph is one the default run drew
+    assert set(mapped_text) - {"🚨"} <= set(default_text)
+    assert set(mapped_text) - {"🚨"}
+
+
+def _three_step_priority_figure(log, event_position_df, **positioning_kwargs):
+    """The route examples 3 and 7 used before `entity_icon_by`: hand-edit `icon`."""
+    reshaped = reshape_for_animations(log, every_x_time_units=10, limit_duration=50)
+    positioned = generate_animation_df(
+        reshaped, event_position_df, **positioning_kwargs
+    )
+
+    def show_priority_icon(row):
+        if "more" not in row["icon"] and row["priority"] == 1:
+            return "🚨"
+        return row["icon"]
+
+    positioned = positioned.assign(icon=positioned.apply(show_priority_icon, axis=1))
+    return generate_animation(positioned, event_position_df)
+
+
+@pytest.fixture
+def priority_one_step_vs_three_step_log(simple_queue_log):
+    # Entities 2 and 3 are priority 1. Entity 3 first appears at snapshot 20, so
+    # with `spawn_in_from_arrival` on it gets a spawn row and an invisible phantom.
+    return simple_queue_log.assign(
+        priority=simple_queue_log["entity_id"].map({1: 2, 2: 1, 3: 1})
+    )
+
+
+def test_entity_icon_map_matches_the_old_three_step_figure(
+    priority_one_step_vs_three_step_log, basic_event_position_df
+):
+    """`entity_icon_by` reproduces the hand-edited three-step figure exactly.
+
+    With no phantom rows in play (`spawn_in_from_arrival=False`) the whole figure -
+    every frame, trace and layout property - is identical, not just its icons.
+    """
+    old = _three_step_priority_figure(
+        priority_one_step_vs_three_step_log,
+        basic_event_position_df,
+        spawn_in_from_arrival=False,
+    )
+    new = animate_activity_log(
+        priority_one_step_vs_three_step_log,
+        basic_event_position_df,
+        limit_duration=50,
+        spawn_in_from_arrival=False,
+        entity_icon_by="priority",
+        entity_icon_map={1: "🚨"},
+    )
+
+    assert "🚨" in str(new.frames[-1].data[0].text)  # not vacuously identical
+    assert old.to_json() == new.to_json()
+
+
+def test_entity_icon_map_matches_the_old_three_step_figure_except_phantom_rows(
+    priority_one_step_vs_three_step_log, basic_event_position_df
+):
+    """With the default `spawn_in_from_arrival=True` the two routes differ in one way.
+
+    This pins a known difference rather than a verified expectation: the old
+    hand-edit also rewrites the invisible phantom lead rows, so a priority entity
+    briefly shows a visible icon a frame before it arrives. `entity_icon_by` leaves
+    them invisible. Everything else - positions, hover, layout - must be identical.
+    """
+    old = _three_step_priority_figure(
+        priority_one_step_vs_three_step_log, basic_event_position_df
+    )
+    new = animate_activity_log(
+        priority_one_step_vs_three_step_log,
+        basic_event_position_df,
+        limit_duration=50,
+        entity_icon_by="priority",
+        entity_icon_map={1: "🚨"},
+    )
+
+    differences = []
+    for old_frame, new_frame in zip(old.frames, new.frames, strict=True):
+        for old_trace, new_trace in zip(old_frame.data, new_frame.data, strict=True):
+            if old_trace.text is None:
+                continue
+            for old_text, new_text in zip(old_trace.text, new_trace.text, strict=True):
+                if old_text != new_text:
+                    differences.append((old_text, new_text))
+            old_trace.text = new_trace.text
+
+    # The figure's initial traces are a copy of the first frame, so align them too
+    for old_trace, new_trace in zip(old.data, new.data, strict=True):
+        if old_trace.text is not None:
+            old_trace.text = new_trace.text
+
+    # Every difference is a phantom row the old route made visible
+    assert differences
+    assert set(differences) == {("🚨", PHANTOM_ICON)}
+    # With the text aligned, nothing else differs
+    assert old.to_json() == new.to_json()
+
+
 # --------------------------------------------------------------------------- #
 # animate_activity_log end to end
 # --------------------------------------------------------------------------- #
