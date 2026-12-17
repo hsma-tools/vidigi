@@ -17,6 +17,7 @@ Three layers:
 """
 
 import inspect
+from pathlib import Path
 from typing import get_args
 
 import numpy as np
@@ -27,6 +28,7 @@ from tests import engine_corpus as corpus
 from tests.engine_compare import diff_outcomes
 from tests.test_engine_corpus import FUZZ_SEEDS
 from vidigi.animation import animate_activity_log
+import vidigi.prep as prep
 from vidigi.prep import ReshapeEngine, _pair_keys, reshape_for_animations
 
 PANDAS = {"engine": "pandas"}
@@ -246,7 +248,9 @@ def test_the_intermediate_snapshot_frame_is_the_same_whichever_engine_builds_it(
             {**case.kwargs, "save_intermediate_outputs": prefix},
             {"engine": engine},
         )
-        written[engine] = open(f"{prefix}_2_full_entity_df.csv").read()
+        written[engine] = Path(f"{prefix}_2_full_entity_df.csv").read_text(
+            encoding="utf-8"
+        )
 
     assert written["numpy"] == written["pandas"]
 
@@ -297,4 +301,249 @@ def test_an_empty_window_fails_the_same_way_in_both_engines():
 
     assert expected["kind"] == "error"
     assert expected["type"] == "KeyError"
+    assert diff_outcomes(expected, actual) == []
+
+
+# --------------------------------------------------------------------------- #
+# Which implementation ran
+#
+# Every comparison above would pass if "pandas" quietly ran the numpy engine, so
+# say which one runs.
+# --------------------------------------------------------------------------- #
+
+
+def _record_which_engine_runs(monkeypatch):
+    called = []
+    for name in ("_snapshot_rows_pandas", "_snapshot_rows_numpy"):
+        real = getattr(prep, name)
+
+        def spy(*args, _name=name, _real=real, **kwargs):
+            called.append(_name.removeprefix("_snapshot_rows_"))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(prep, name, spy)
+    return called
+
+
+def test_each_engine_name_runs_its_own_implementation(monkeypatch):
+    called = _record_which_engine_runs(monkeypatch)
+    log = corpus.get_log("stable")
+
+    for engine in ("pandas", "numpy", "PANDAS", "NumPy"):
+        reshape_for_animations(
+            log, every_x_time_units=30, limit_duration=120, engine=engine
+        )
+
+    assert called == ["pandas", "numpy", "pandas", "numpy"]
+
+
+def test_animate_activity_log_reshape_engine_selects_the_implementation(monkeypatch):
+    called = _record_which_engine_runs(monkeypatch)
+    case = corpus.END_TO_END_CASES[0]
+    log = corpus.get_log(case.log)
+
+    for engine in ("pandas", "numpy"):
+        corpus.run_end_to_end(log, case, {"reshape_engine": engine})
+
+    assert called == ["pandas", "numpy"]
+
+
+# --------------------------------------------------------------------------- #
+# Logs the numpy engine hands to the pandas one
+# --------------------------------------------------------------------------- #
+
+# Index labels with no order the numpy engine reproduces (it would rank missing
+# labels, rank unorderable ones where pandas raises, and return float64 where
+# pandas returns Float64), and categorical columns (pandas warns on every
+# snapshot). The output must be the pandas engine's, so it is given to it.
+HANDED_TO_PANDAS = [
+    "overloaded_index_nan_labels__cap5",
+    "overloaded_index_nullable_int__cap5",
+    "overloaded_index_categorical__err_cap5",
+    "overloaded_index_mixed__err_cap5",
+    "overloaded_categorical_columns__cap5",
+]
+# Plain numbers and dates are ranked by the numpy engine itself.
+HANDLED_BY_NUMPY = [
+    "overloaded__cap5",
+    "overloaded_index_floats__cap5",
+    "overloaded_index_negative__cap5",
+    "overloaded_index_datetimes__cap5",
+    "overloaded_index_offset__cap5",
+    "overloaded_index_tied__cap5",
+]
+
+
+@pytest.mark.parametrize("name", HANDED_TO_PANDAS)
+def test_logs_the_numpy_engine_cannot_reproduce_are_given_to_the_pandas_engine(
+    name, monkeypatch
+):
+    called = _record_which_engine_runs(monkeypatch)
+    case = corpus.RESHAPE_BY_NAME[name]
+
+    actual = corpus.run_reshape(corpus.get_log(case.log), case.kwargs, NUMPY)
+
+    assert called == ["pandas"]
+    assert diff_outcomes(corpus.reshape_outcome(name, PANDAS), actual) == []
+
+
+@pytest.mark.parametrize("name", HANDLED_BY_NUMPY)
+def test_ordinary_logs_are_not_given_to_the_pandas_engine(name, monkeypatch):
+    called = _record_which_engine_runs(monkeypatch)
+    case = corpus.RESHAPE_BY_NAME[name]
+
+    corpus.run_reshape(corpus.get_log(case.log), case.kwargs, NUMPY)
+
+    assert called == ["numpy"]
+
+
+def test_missing_labels_in_a_column_called_index_are_handled_like_missing_index_labels(
+    monkeypatch,
+):
+    called = _record_which_engine_runs(monkeypatch)
+    case = corpus.RESHAPE_BY_NAME["stable_index_column__index_column_shadows_index"]
+    log = corpus.get_log(case.log)
+    log["index"] = log["index"].astype(float)
+    log.loc[log.index[::5], "index"] = np.nan
+
+    expected = corpus.run_reshape(log, case.kwargs, PANDAS)
+    actual = corpus.run_reshape(log, case.kwargs, NUMPY)
+
+    assert called == ["pandas", "pandas"]
+    assert diff_outcomes(expected, actual) == []
+
+
+# --------------------------------------------------------------------------- #
+# Blocks
+# --------------------------------------------------------------------------- #
+
+
+def _block_sizes(monkeypatch):
+    """Pair counts handed to `_pair_keys`, after the first call (the log's rows)."""
+    sizes = []
+    real = prep._pair_keys
+
+    def spy(entity, snapshot, n_snapshots):
+        sizes.append(len(entity))
+        return real(entity, snapshot, n_snapshots)
+
+    monkeypatch.setattr(prep, "_pair_keys", spy)
+    return sizes
+
+
+@pytest.mark.parametrize("pairs", [1, 3, 17, 200])
+def test_blocks_stay_within_the_pair_budget_and_cover_every_pair(monkeypatch, pairs):
+    """Output does not depend on how snapshots are grouped, so nothing above can
+    notice a block twice the intended size, or pairs lost or counted twice."""
+    case = corpus.RESHAPE_BY_NAME["overloaded__cap5"]
+    log = corpus.get_log(case.log)
+    sizes = _block_sizes(monkeypatch)
+
+    with corpus.reshape_chunk_pairs(pairs):
+        corpus.run_reshape(log, case.kwargs, NUMPY)
+    sizes = sizes[1:]
+
+    # Present (entity, snapshot) pairs, counted without the engine's own code.
+    arrivals = log[log["event"] == "arrival"].set_index("entity_id")["time"]
+    departs = log[log["event"] == "depart"].set_index("entity_id")["time"]
+    departs = departs.reindex(arrivals.index)
+    limit, every = case.kwargs["limit_duration"], case.kwargs["every_x_time_units"]
+    per_snapshot = [
+        int(((arrivals <= t) & ((departs >= t) | departs.isna())).sum())
+        for t in range(0, limit + every, every)
+    ]
+    assert sum(sizes) == sum(per_snapshot)
+    assert max(sizes) <= max(pairs, max(per_snapshot))
+    if pairs == 17:
+        assert len(sizes) > 1
+
+
+def _busy_log(n_entities=3000, seed=7):
+    """A queue that is long all the time: many entities present at every snapshot."""
+    rng = np.random.default_rng(seed)
+    arrive = np.sort(rng.uniform(0, 5000, n_entities)).round(1)
+    wait = rng.exponential(600, n_entities).round(1)
+    ids = np.arange(n_entities)
+    return pd.DataFrame(
+        {
+            "entity_id": np.concatenate([ids, ids, ids]),
+            "event_type": ["arrival_departure"] * n_entities
+            + ["queue"] * n_entities
+            + ["arrival_departure"] * n_entities,
+            "event": ["arrival"] * n_entities
+            + ["wait"] * n_entities
+            + ["depart"] * n_entities,
+            "time": np.concatenate([arrive, arrive, arrive + wait]),
+        }
+    )
+
+
+def test_a_run_big_enough_for_several_blocks_at_the_real_block_size(monkeypatch):
+    """Every other test forces small blocks. This one is simply large: with the
+    real setting it must still split into blocks, and still match pandas."""
+    log = _busy_log()
+    kwargs = dict(every_x_time_units=10, limit_duration=6000, step_snapshot_max=20)
+    sizes = _block_sizes(monkeypatch)
+
+    actual = corpus.run_reshape(log, kwargs, NUMPY)
+    sizes = sizes[1:]
+    expected = corpus.run_reshape(log, kwargs, PANDAS)
+
+    assert len(sizes) >= 2 and sum(sizes) > prep._RESHAPE_CHUNK_PAIRS
+    assert max(sizes) <= prep._RESHAPE_CHUNK_PAIRS  # no snapshot has that many
+    assert diff_outcomes(expected, actual) == []
+
+
+# --------------------------------------------------------------------------- #
+# 32-bit intp (Pyodide)
+# --------------------------------------------------------------------------- #
+
+
+class _NumpyWithA32BitIntp:
+    """`numpy` as a 32-bit build sees it, for the two functions that need `intp`.
+
+    There, `np.intp` is int32, and `np.bincount` and `np.repeat` refuse an int64
+    argument ("cannot safely cast"). Nothing here can run in WebAssembly, but this
+    catches the engine handing them 64-bit arrays, which is the mistake to make.
+    """
+
+    intp = np.int32
+
+    def __getattr__(self, name):
+        return getattr(np, name)
+
+    @staticmethod
+    def _require_32_bit(values):
+        values = np.asarray(values)
+        if values.dtype.kind in "iu" and values.dtype.itemsize > 4:
+            raise TypeError(
+                f"Cannot cast array data from dtype('{values.dtype}') to "
+                "dtype('int32') according to the rule 'safe'"
+            )
+
+    def bincount(self, values, *args, **kwargs):
+        self._require_32_bit(values)
+        return np.bincount(values, *args, **kwargs)
+
+    def repeat(self, values, repeats, *args, **kwargs):
+        self._require_32_bit(repeats)
+        return np.repeat(values, repeats, *args, **kwargs)
+
+
+@pytest.mark.parametrize("pairs", [None, 3])
+def test_the_numpy_engine_only_gives_intp_sized_arrays_to_bincount_and_repeat(
+    monkeypatch, pairs
+):
+    case = corpus.RESHAPE_BY_NAME["overloaded__cap5"]
+    log = corpus.get_log(case.log)
+    expected = corpus.reshape_outcome(case.name, PANDAS)
+    monkeypatch.setattr(prep, "np", _NumpyWithA32BitIntp())
+
+    if pairs:
+        with corpus.reshape_chunk_pairs(pairs):
+            actual = corpus.run_reshape(log, case.kwargs, NUMPY)
+    else:
+        actual = corpus.run_reshape(log, case.kwargs, NUMPY)
+
+    assert actual["kind"] == "ok"
     assert diff_outcomes(expected, actual) == []

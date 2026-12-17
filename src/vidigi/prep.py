@@ -339,11 +339,12 @@ def _snapshot_rows_pandas(
     return full_entity_df
 
 
-# Upper bound on the (entity, snapshot) pairs the numpy snapshot engine holds in memory
-# at once. Snapshots are processed in blocks no bigger than this (a single snapshot is
-# never split), which keeps the temporary arrays small enough for Pyodide's limited
-# heap on long, finely-spaced runs. Read at call time, so tests can lower it to force
-# many small blocks.
+# Target for the (entity, snapshot) pairs the numpy snapshot engine holds in memory
+# at once. Snapshots are processed in blocks of whole snapshots holding no more than
+# this (a single snapshot is never split, so one with more present than this is a
+# block of its own), which keeps the temporary arrays small enough for Pyodide's
+# limited heap on long, finely-spaced runs. Read at call time, so tests can lower it
+# to force many small blocks.
 _RESHAPE_CHUNK_PAIRS = 100_000
 
 
@@ -356,6 +357,32 @@ def _pair_keys(entity, snapshot, n_snapshots):
     """
     return np.asarray(entity, dtype=np.int64) * (n_snapshots + 1) + np.asarray(
         snapshot, dtype=np.int64
+    )
+
+
+def _numpy_engine_is_exact_for(event_log, entity_col_name, event_col_name):
+    """Whether `_snapshot_rows_numpy` is known to match the pandas loop on this log.
+
+    The loop ranks rows by their index label with pandas' own `rank`, whose
+    treatment of labels it cannot order (missing, mixed, categorical, extension
+    dtypes such as `Int64`) is reproduced here only for plain numbers, dates and
+    strings. Categorical entity or event columns make the loop emit one pandas
+    `FutureWarning` per snapshot, which the numpy engine would not. Anything
+    else is left to the loop rather than approximated.
+    """
+    labels = event_log["index"] if "index" in event_log.columns else event_log.index
+    if isinstance(labels, pd.DataFrame):  # more than one column called "index"
+        return False
+    dtype = labels.dtype
+    if not isinstance(dtype, np.dtype) or labels.isna().any():
+        return False
+    if dtype.kind == "O" and pd.api.types.infer_dtype(labels, skipna=False) != "string":
+        return False
+    if dtype.kind not in "iufbMO":
+        return False
+    return not any(
+        isinstance(event_log[name].dtype, pd.CategoricalDtype)
+        for name in (entity_col_name, event_col_name)
     )
 
 
@@ -472,7 +499,7 @@ def _snapshot_rows_numpy(
         first = np.maximum(lo, g0)
         counts = np.maximum(np.minimum(hi, g1) - first, 0)
         total = int(counts.sum())
-        if total == 0 or row_keys.size == 0:
+        if total == 0:
             continue
 
         # Expand each entity's run of snapshots into (entity, snapshot) pairs. An
@@ -487,13 +514,11 @@ def _snapshot_rows_numpy(
         pair_snapshot = first[owner] + offset
         pair_keys = _pair_keys(pair_entity, pair_snapshot, n_grid)
 
+        # An entity is only present from its arrival row, which is one of its own
+        # rows, so there is always a row at or before the snapshot.
         found = np.searchsorted(row_keys, pair_keys, side="right") - 1
-        found_clipped = np.maximum(found, 0)
-        has_row = (found >= 0) & (entity_codes[by_entity[found_clipped]] == pair_entity)
-        rows = by_entity[found_clipped[has_row]]
-        snapshots = pair_snapshot[has_row]
-        if rows.size == 0:
-            continue
+        rows = by_entity[found]
+        snapshots = pair_snapshot
 
         # Rank within each (snapshot, event) by index label, then by order of
         # appearance - `rank(method="first")` on the "index" column.
@@ -675,10 +700,14 @@ def reshape_for_animations(
         `every_x_time_units`.
     engine : {"numpy", "pandas"}, optional
         How the snapshots are built (matching is case-insensitive). Both return
-        identical output; the difference is speed.
+        the same output; the difference is speed.
 
         - "numpy" (default): works out every entity's position at every snapshot in
-          one vectorised pass.
+          one vectorised pass. For an event log whose index labels have no
+          dependable order to rank by (missing labels, or anything other than
+          plain numbers, dates or strings), or whose entity or event column is
+          categorical, it quietly uses the "pandas" implementation instead, so
+          that the output - including its errors and warnings - is the same.
         - "pandas": the original implementation, which re-filters, re-sorts and
           re-groups the event log once per snapshot, so is slower the more snapshots
           there are. Kept as a reference, and as a fallback.
@@ -753,7 +782,7 @@ def reshape_for_animations(
 
     # Resolve the per-event snapshot caps once, up front. `caps` is a plain dict of
     # event name -> cap; any event not in it falls back to the scalar `step_snapshot_max`
-    # inside the loop below.
+    # inside the snapshot engine.
     caps = _resolve_step_snapshot_overrides(
         step_snapshot_max_overrides,
         valid_events=event_log[event_col_name].unique(),
@@ -887,6 +916,10 @@ def reshape_for_animations(
         event_type_col_name=event_type_col_name,
         event_col_name=event_col_name,
     )
+    if engine == "numpy" and not _numpy_engine_is_exact_for(
+        event_log, entity_col_name, event_col_name
+    ):
+        engine = "pandas"
     if engine == "pandas":
         full_entity_df = _snapshot_rows_pandas(
             event_log, pivoted_log, caps, **snapshot_kwargs
@@ -898,7 +931,7 @@ def reshape_for_animations(
 
     if debug_mode:
         print(
-            f"Iteration through time-unit-by-time-unit logs complete {time.strftime('%H:%M:%S', time.localtime())}"
+            f"Snapshot rows built ({engine} engine) {time.strftime('%H:%M:%S', time.localtime())}"
         )
 
     # For each surviving row, how many *consecutive* snapshots immediately before it
