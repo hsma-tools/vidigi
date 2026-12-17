@@ -1,4 +1,19 @@
 
+# 2.2.0
+
+### New features
+
+- `generate_animation` has a new vectorised `row_engine="vectorised"`, now the default, which builds the hover text and the time labels without calling a Python function for every row. The original row-by-row implementation remains available as `row_engine="legacy"`
+    - **Output is identical to 2.1.0** - every value, dtype, column, error and warning - so nothing changes for callers on the defaults. A frame the vectorised route cannot process the way the row-by-row code does - a hand-built one with no `rank` column and no queue rows, say, or a column of an unusual dtype - is handed to the legacy code, so it works or fails exactly as before. This was checked against the released 2.1.0 across a corpus of awkward frames (overflow rows, gauges, reveal phantoms, NaN events, string IDs, shuffled and repeated index labels, a frame with no rows, every `time_display_units` option), and the two engines are now held to each other by tests that run in the normal suite
+    - Building the hover text takes about 0.07 to 0.5 seconds on a 5- to 7-day, 10-minute-snapshot animation, and becomes a few hundredths. Each time-label column (a figure builds two) takes 0.07 to 0.1 seconds, or 0.6 to 1.1 seconds with `time_display_units="day_clock"`, and becomes about 0.02. The `day_clock` cost used to grow with the square of the number of rows, because the first day was looked up again for every row. A whole figure is still dominated by Plotly Express, which this does not change, so the saving per figure is a fraction of a second to a couple of seconds out of several
+    - `animate_activity_log` takes `row_engine` to choose the engine, and the `EventLogger` / `TrialLogger` `.animate_activity_log()` methods pass it on. It accepts `"vectorised"` or `"legacy"` (case-insensitive); anything else raises `ValueError` naming the options, before any work is done
+    - It applies whichever plotly backend draws the figure. Most of the time to build a figure is still spent inside Plotly Express itself, which this does not change
+
+### Testing
+
+- Test count 2042 -> 2537. `generate_animation`'s two row engines are now held to each other by tests in the normal suite, on the hover columns and the time labels directly (where a dtype or index difference is visible), on the figures from 65 corpus cases, and on whole animations built from raw logs
+    - The corpus gains frames with no rows, frames whose rows are shuffled under repeated index labels, and `day_clock` / `d` on overflow and gauge frames, which guard against a rewrite that is right on a tidy frame and wrong on an awkward one
+
 # 2.1.0
 
 ### ⚠️ Breaking changes

@@ -912,10 +912,52 @@ class FigureCase:
     min_plotly: str | None = None
     needs_streamlit: bool = False
     px_template: str | None = None
+    # A key of FRAME_TRANSFORMS: reshapes the positioned frame before it is drawn.
+    transform: str | None = None
 
     @property
     def expect(self) -> str:
         return _expected_kind(self.name)
+
+
+def _empty_frame(df):
+    return df.iloc[0:0]
+
+
+def _empty_frame_without_additional(df):
+    return df.iloc[0:0].drop(columns=["additional"], errors="ignore")
+
+
+def _shuffled_duplicated_index(df, seed=41):
+    """Rows in a different order under an index that repeats labels, so any step
+    that lines a result up by position rather than by label shows up."""
+    out = df.sample(frac=1, random_state=seed)
+    out.index = np.arange(len(out)) % 7
+    return out
+
+
+def _without_rank_or_queue_rows(df):
+    """A hand-built frame: no ``rank`` column and nobody queuing. The per-row hover
+    code only reads ``rank`` on a queue row, so this frame works there."""
+    return df.drop(columns=["rank"])[df["event_type"] != "queue"]
+
+
+def _additional_as_string(df):
+    return df.assign(additional=df["additional"].astype("string"))
+
+
+def _duplicated_rank_column(df):
+    return pd.concat([df, df[["rank"]]], axis=1)
+
+
+FRAME_TRANSFORMS = {
+    "empty": _empty_frame,
+    "empty_without_additional": _empty_frame_without_additional,
+    "shuffled_duplicated_index": _shuffled_duplicated_index,
+    "without_rank_or_queue_rows": _without_rank_or_queue_rows,
+    "additional_as_string": _additional_as_string,
+    "duplicated_rank_column": _duplicated_rank_column,
+}
 
 
 def _build_figure_cases() -> list[FigureCase]:
@@ -929,6 +971,7 @@ def _build_figure_cases() -> list[FigureCase]:
         min_plotly=None,
         needs_streamlit=False,
         px_template=None,
+        transform=None,
         **kwargs,
     ):
         cases.append(
@@ -941,6 +984,7 @@ def _build_figure_cases() -> list[FigureCase]:
                 min_plotly,
                 needs_streamlit,
                 px_template,
+                transform,
             )
         )
 
@@ -1117,6 +1161,75 @@ def _build_figure_cases() -> list[FigureCase]:
     ):
         add(f"time_{units}", a, time_display_units=units, start_date=START_DATE)
     add("time_day_clock_no_start_date", a, time_display_units="day_clock")
+
+    # Overflow rows repeat one snapshot label many times and carry the "N/A" hover
+    # columns, so these run the time-label and hover code on its busiest input.
+    for units in ("day_clock", "dhm", "d"):
+        add(
+            f"time_{units}_overflow",
+            overflow,
+            time_display_units=units,
+            start_date=START_DATE,
+        )
+    add(
+        "time_day_clock_hover_off",
+        a,
+        hover_text_entity=None,
+        time_display_units="day_clock",
+        start_date=START_DATE,
+    )
+    add(
+        "time_day_clock_gauges",
+        gauges,
+        time_display_units="day_clock",
+        start_date=START_DATE,
+    )
+
+    # Frames with nothing to show, and with an index that is out of order and
+    # repeats - the shapes a per-row implementation could mishandle.
+    for suffix, units in (("", None), ("_dhm", "dhm"), ("_day_clock", "day_clock")):
+        extra = (
+            {}
+            if units is None
+            else {"time_display_units": units, "start_date": START_DATE}
+        )
+        add(f"empty_frame{suffix}", overflow, transform="empty", **extra)
+        add(
+            f"empty_frame_no_additional{suffix}",
+            a,
+            transform="empty_without_additional",
+            **extra,
+        )
+    add(
+        "shuffled_duplicated_index",
+        overflow,
+        transform="shuffled_duplicated_index",
+    )
+    add(
+        "shuffled_duplicated_index_day_clock",
+        overflow,
+        transform="shuffled_duplicated_index",
+        time_display_units="day_clock",
+        start_date=START_DATE,
+    )
+    # Hand-built frames that a pipeline frame never looks like.
+    add("no_rank_no_queue_rows", overflow, transform="without_rank_or_queue_rows")
+    add(
+        "no_rank_no_queue_rows_no_overflow",
+        a,
+        transform="without_rank_or_queue_rows",
+    )
+    # These two fail, with opaque messages, in 2.1.0 and in either row engine; the
+    # engines must fail the same way. Pinned existing behaviour, not a verified ideal.
+    add("err_additional_as_string", overflow, transform="additional_as_string")
+    add("err_duplicated_rank_column", overflow, transform="duplicated_rank_column")
+    add(
+        "shuffled_duplicated_index_no_overflow",
+        a,
+        transform="shuffled_duplicated_index",
+        time_display_units="dhm",
+        start_date=START_DATE,
+    )
     add(
         "time_dhm_with_start_time",
         a,
@@ -1306,10 +1419,13 @@ def run_figure(
     kwargs = {**case.kwargs, **(engine_kwargs or {})}
     if case.scenario:
         kwargs["scenario"] = SCENARIO
+    frame = positioned.copy()
+    if case.transform is not None:
+        frame = FRAME_TRANSFORMS[case.transform](frame)
     with plotly_template(case.template, case.px_template):
         outcome = call(
             generate_animation,
-            positioned.copy(),
+            frame,
             positions(positioned_case.positions),
             **kwargs,
         )
