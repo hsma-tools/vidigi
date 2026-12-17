@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
 
 <meta charset="utf-8">
-<meta name="generator" content="quarto-1.10.20">
+<meta name="generator" content="quarto-1.11.9">
 
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
 
@@ -73,16 +73,17 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <meta name="quarto:offset" content="../">
 <script src="../site_libs/quarto-html/quarto.js" type="module"></script>
 <script src="../site_libs/quarto-html/tabsets/tabsets.js" type="module"></script>
+<script src="../site_libs/quarto-html/scrollable-regions/scrollable-regions.js" type="module"></script>
 <script src="../site_libs/quarto-html/popper.min.js"></script>
 <script src="../site_libs/quarto-html/tippy.umd.min.js"></script>
 <script src="../site_libs/quarto-html/anchor.min.js"></script>
 <link href="../site_libs/quarto-html/tippy.css" rel="stylesheet">
-<link href="../site_libs/quarto-html/quarto-syntax-highlighting-17888a1159294d3eb470f19f6f52f5a5.css" rel="stylesheet" class="quarto-color-scheme" id="quarto-text-highlighting-styles">
-<link href="../site_libs/quarto-html/quarto-syntax-highlighting-dark-0ae969d3293726db143f6e9eb89af930.css" rel="stylesheet" class="quarto-color-scheme quarto-color-alternate" id="quarto-text-highlighting-styles">
+<link href="../site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" class="quarto-color-scheme" id="quarto-text-highlighting-styles">
+<link href="../site_libs/quarto-html/quarto-syntax-highlighting-dark-447e42e69aaa9833c0ba1b986f430b20.css" rel="stylesheet" class="quarto-color-scheme quarto-color-alternate" id="quarto-text-highlighting-styles">
 <script src="../site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="../site_libs/bootstrap/bootstrap-b8eb326c1694615cb8798ee5be5c4f97.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme" id="quarto-bootstrap" data-mode="light">
-<link href="../site_libs/bootstrap/bootstrap-dark-0cb038b841f29af416f13e4972f47c1b.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme quarto-color-alternate" id="quarto-bootstrap" data-mode="dark">
+<link href="../site_libs/bootstrap/bootstrap-72ffebf221b6d51fe559176bf25d2cfb.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme" id="quarto-bootstrap" data-mode="light">
+<link href="../site_libs/bootstrap/bootstrap-dark-f725faf2d14535c4e3ee202a792446da.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme quarto-color-alternate" id="quarto-bootstrap" data-mode="dark">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -116,7 +117,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link rel="stylesheet" href="../vidigi_docs/styles.css">
 </head>
 
-<body class="nav-fixed quarto-dark"><script id="quarto-html-before-body" type="application/javascript">
+<body class="nav-fixed quarto-dark"><a id="quarto-skip-link" class="visually-hidden-focusable" href="#quarto-document-content">Skip to main content</a><script id="quarto-html-before-body" type="application/javascript">
     const toggleBodyColorMode = (bsSheetEl) => {
       const mode = bsSheetEl.getAttribute("data-mode");
       const bodyEl = window.document.querySelector("body");
@@ -139,6 +140,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
       for (let i=0; i < toggles.length; i++) {
         const toggle = toggles[i];
         if (toggle) {
+          toggle.setAttribute("aria-checked", alternate ? "true" : "false");
           if (alternate) {
             toggle.classList.add("alternate");
           } else {
@@ -168,13 +170,19 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
       manageTransitions('#quarto-margin-sidebar .nav-link', true);
       // Switch the toggles
       setColorSchemeToggle(alternate)
-      // Hack to workaround the fact that safari doesn't
-      // properly recolor the scrollbar when toggling (#1455)
+    }
+    // Hack to workaround the fact that safari doesn't
+    // properly recolor the scrollbar when toggling (#1455).
+    // Not run on load: stylesheets are set before first paint there, and
+    // scrolling would undo the scroll to a URL fragment (#14973).
+    // The one pixel nudge keeps the reader where they were.
+    const refreshSafariScrollbar = () => {
       if (navigator.userAgent.indexOf('Safari') > 0 && navigator.userAgent.indexOf('Chrome') == -1) {
         manageTransitions("body", false);
-        window.scrollTo(0, 1);
+        const scrollY = window.scrollY;
+        window.scrollTo(0, scrollY > 0 ? scrollY - 1 : 1);
         setTimeout(() => {
-          window.scrollTo(0, 0);
+          window.scrollTo(0, scrollY);
           manageTransitions("body", true);
         }, 40);
       }
@@ -266,6 +274,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
       // Read the current dark / light value
       let toAlternate = !hasAlternateSentinel();
       toggleColorMode(toAlternate);
+      refreshSafariScrollbar();
       setStyleSentinel(toAlternate);
       toggleGiscusIfUsed(toAlternate, darkModeDefault);
       window.dispatchEvent(new Event('resize'));
@@ -280,15 +289,14 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 
 <div id="quarto-search-results"></div>
   <header id="quarto-header" class="headroom fixed-top">
-    <nav class="navbar navbar-expand-lg " data-bs-theme="dark">
+    <nav class="navbar navbar-expand-lg " data-bs-theme="dark" aria-label="Site">
       <div class="navbar-container container-fluid">
       <div class="navbar-brand-container mx-auto">
     <a class="navbar-brand" href="../index.html">
     <span class="navbar-title">vidigi</span>
     </a>
   </div>
-            <div id="quarto-search" class="" title="Search"></div>
-          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" role="menu" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
+          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
   <span class="navbar-toggler-icon"></span>
 </button>
           <div class="collapse navbar-collapse" id="navbarCollapse">
@@ -363,8 +371,9 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </ul>
           </div> <!-- /navcollapse -->
             <div class="quarto-navbar-tools">
-  <a href="" class="quarto-color-scheme-toggle quarto-navigation-tool  px-1" onclick="window.quartoToggleColorScheme(); return false;" title="Toggle dark mode"><i class="bi"></i></a>
+  <button type="button" role="switch" aria-checked="false" class="quarto-color-scheme-toggle quarto-navigation-tool  px-1" onclick="window.quartoToggleColorScheme(); return false;" title="Toggle dark mode" aria-label="Toggle dark mode"><i class="bi"></i></button>
 </div>
+            <div id="quarto-search" class="" title="Search"></div>
       </div> <!-- /container-fluid -->
     </nav>
 </header>
@@ -373,7 +382,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <!-- sidebar -->
 <!-- margin-sidebar -->
     <div id="quarto-margin-sidebar" class="sidebar margin-sidebar">
-        <nav id="TOC" role="doc-toc" class="toc-active" data-toc-expanded="2">
+        <nav id="TOC" role="doc-toc" aria-labelledby="toc-title" class="toc-active" data-toc-expanded="2">
     <h2 id="toc-title">On this page</h2>
    
   <ul>
@@ -390,7 +399,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </nav>
     </div>
 <!-- main -->
-<main class="content" id="quarto-document-content">
+<main class="content" id="quarto-document-content" tabindex="-1">
 
 
 <header id="title-block-header" class="quarto-title-block default">
@@ -421,17 +430,17 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <h3 class="anchored" data-anchor-id="pooled-entity-weighted">1. Pooled (entity-weighted)</h3>
 <p>Every entity’s value from every replication goes into one pile, and the statistic is taken over the pile. Run boundaries are ignored.</p>
 <p>A pooled mean is <code>sum(all values) / count(all values)</code>. Because a busy replication contributes more entities, it pulls the pooled figure towards itself — each replication is effectively weighted by its throughput, not counted once.</p>
-<p>This is an unbiased estimate of the <em>average entity’s experience</em> when replications are independent and comparable, and it is what every release of vidigi before 2.0 gave. It carries no information about how much the answer varied between replications, so there is no confidence interval attached to it.</p>
+<p>This is a consistent estimate of the <em>average entity’s experience</em> when replications are independent and comparable, and it is what every release of vidigi before 2.0 gave. The pooled number alone does not quantify uncertainty. A confidence interval for the pooled mean can be estimated from independent replications using their entity counts and duration totals, or by resampling whole replications. Vidigi does not currently provide that interval.</p>
 </section>
 <section id="per-replication-equal-weight" class="level3">
 <h3 class="anchored" data-anchor-id="per-replication-equal-weight">2. Per-replication (equal weight)</h3>
 <p>The statistic is computed <em>within</em> each replication first, giving one value per run, and those per-run values are then averaged — a “mean of means”.</p>
-<p>Every replication counts once, regardless of how many entities passed through it. This is the standard unit of analysis for a replicated simulation study: the entities inside one run are strongly correlated (one bad morning makes fifty consecutive waits long together), so the replication, not the entity, is the independent observation. It is also the only basis on which a confidence interval across runs is meaningful — see <a href="../reference/analysis.mean_confidence_interval.html"><code>mean_confidence_interval</code></a>’s notes, and Law &amp; Kelton, <em>Simulation Modeling and Analysis</em>.</p>
+<p>Every replication counts once, regardless of how many entities passed through it. This is the standard unit of analysis for a replicated simulation study: the entities inside one run may be correlated (one bad morning can make fifty consecutive waits long together), so uncertainty calculations must account for replication boundaries. Vidigi’s <a href="../reference/analysis.mean_confidence_interval.html"><code>mean_confidence_interval</code></a> uses one statistic per independent replication to estimate uncertainty about the equal-weight mean.</p>
 </section>
 <section id="equal-weight-with-genuine-zeros" class="level3">
 <h3 class="anchored" data-anchor-id="equal-weight-with-genuine-zeros">3. Equal weight, with genuine zeros</h3>
 <p>For time-series and resource metrics — queue length at each snapshot, resource occupancy, utilisation — each replication contributes one observation per snapshot (or per resource), averaged with equal weight, <strong>and a replication where the queue was empty or the resource unused contributes a real <code>0</code></strong>, not a missing value.</p>
-<p>Averaging only over the replications where “something happened” biases the result upwards: a queue that formed in one run out of four had an <em>average</em> length near its formed length, not a quarter of it. This convention is what <a href="../reference/plots.plot_queue_size.html"><code>plot_queue_size</code></a> and the resource plots use.</p>
+<p>Averaging only over the replications where “something happened” biases the result upwards: a queue that formed in only one run out of four has a true average of about a quarter of its formed length, but averaging only over the run where it formed reports close to the full length. This convention is what <a href="../reference/plots.plot_queue_size.html"><code>plot_queue_size</code></a> and the resource plots use.</p>
 </section>
 </section>
 <section id="which-triallogger-method-uses-which" class="level2">
@@ -471,12 +480,12 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <td>Student’s <em>t</em>, at each <em>k</em></td>
 </tr>
 <tr class="odd">
-<td><code>plot_metric_bar(...)</code> <em>(default, <code>across="entities"</code>)</em></td>
+<td><code>plot_metric(..., kind="bar")</code> <em>(default, <code>across="entities"</code>)</em></td>
 <td>Pooled</td>
 <td>—</td>
 </tr>
 <tr class="even">
-<td><code>plot_metric_bar(..., across="runs", error_bars="ci")</code></td>
+<td><code>plot_metric(..., kind="bar", across="runs", error_bars="ci")</code></td>
 <td>Per-replication</td>
 <td>Student’s <em>t</em></td>
 </tr>
@@ -493,7 +502,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <tr class="odd">
 <td><code>plot_resource_utilisation(...)</code></td>
 <td>Per-replication mean of per-run ratios, with zeros</td>
-<td>optional (<code>error_bars=</code>)</td>
+<td>Student’s <em>t</em> by default (<code>error_bars="ci"</code>)</td>
 </tr>
 <tr class="even">
 <td><code>plot_resource_utilisation_over_time(...)</code></td>
@@ -507,11 +516,12 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </tr>
 </tbody>
 </table>
-<p>The default for a duration statistic stays <strong>pooled</strong>, so existing code keeps returning the number it always has. Reach for <code>across="runs"</code> / <code>get_event_duration_ci</code> when you want the replication-level view.</p>
+<p>An em dash in the last column means the listed method does not return a confidence interval; it does not mean one is statistically impossible for that quantity.</p>
+<p>The default for a duration statistic stays <strong>pooled</strong>, so existing code keeps returning the number it always has. Reach for <code>across="runs"</code> / <code>get_event_duration_ci</code> when the equal-weight average of run statistics is the quantity you want to estimate.</p>
 </section>
 <section id="seeing-the-difference" class="level2">
 <h2 class="anchored" data-anchor-id="seeing-the-difference">Seeing the difference</h2>
-<div id="9c6cedf9" class="cell" data-execution_count="1">
+<div id="4db7461e" class="cell" data-execution_count="1">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb1"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> vidigi.logging <span class="im">import</span> EventLogger, TrialLogger</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a></span>
@@ -541,14 +551,14 @@ per-replication (across='runs'): 17.0
 interval over replications: ConfidenceInterval(mean=np.float64(17.0), half_width=np.float64(17.913371790059195), lower=np.float64(-0.9133717900591947), upper=np.float64(34.913371790059195), n=3, method='t')</code></pre>
 </div>
 </div>
-<p>The pooled figure sits above the per-replication one: the busy replication puts six entities into the pool but is still just one of three replication means. Which is “right” depends on the question — <em>what does a typical patient experience</em> (pooled) versus <em>what does a typical run of this system look like, and how sure am I</em> (per-replication).</p>
-<p>The interval here is wide because three replications with this much spread cannot pin the mean down tightly. That is the honest answer, not a defect — <a href="../reference/logging.TrialLogger.html"><code>get_replication_precision</code></a> is the tool for deciding how many more replications to run (Hoad, Robinson &amp; Davies, 2010).</p>
+<p>The pooled figure sits above the per-replication one: the busy replication puts six entities into the pool but is still just one of three replication means. Which is “right” depends on the question — <em>what does a typical patient experience</em> (pooled) versus <em>what is the mean duration in an equally weighted run</em> (per-replication).</p>
+<p>The interval here is wide because three replications with this much spread cannot pin the mean down tightly; a <em>t</em> interval is symmetric, so with so few replications it can even extend below zero. That is the honest answer, not a defect — <a href="../reference/logging.TrialLogger.html"><code>get_replication_precision</code></a> is the tool for deciding how many more replications to run (Hoad, Robinson &amp; Davies, 2010).</p>
 </section>
 <section id="rules-of-thumb" class="level2">
 <h2 class="anchored" data-anchor-id="rules-of-thumb">Rules of thumb</h2>
 <ul>
-<li><strong>Reporting a headline number for a study:</strong> <code>get_event_duration_ci</code> — the per-replication mean with its interval.</li>
-<li><strong>Comparing scenarios:</strong> per-replication (<code>across="runs"</code>), so the comparison is between systems, not between entity populations of different sizes; pair it with an interval or <code>plot_metric_bar(across="runs", error_bars="ci")</code>.</li>
+<li><strong>Reporting a headline number for a study:</strong> decide whether the question calls for an entity-weighted or equal-run-weighted mean. <code>get_event_duration_ci</code> gives the latter with its interval; it is not an interval for the pooled mean.</li>
+<li><strong>Comparing scenarios:</strong> choose the mean the same way as for a headline number. If you need vidigi to give you an interval for the comparison, that currently means the per-replication mean — <code>get_event_duration_ci</code> or <code>plot_metric(..., kind="bar", across="runs", error_bars="ci")</code>.</li>
 <li><strong>Describing the experience of an individual entity</strong> (e.g.&nbsp;“what fraction waited more than an hour”): pooled is defensible — you genuinely do want every entity to count.</li>
 <li><strong>Queue lengths and resource use over time:</strong> the plotting functions already apply the equal-weight-with-zeros convention; you do not need to choose.</li>
 <li><strong>Deciding how many replications to run:</strong> <code>get_replication_precision</code> / <code>plot_replication_analysis</code>.</li>
@@ -563,15 +573,50 @@ interval over replications: ConfidenceInterval(mean=np.float64(17.0), half_width
   window.document.addEventListener("DOMContentLoaded", function (event) {
     // Ensure there is a toggle, if there isn't float one in the top right
     if (window.document.querySelector('.quarto-color-scheme-toggle') === null) {
-      const a = window.document.createElement('a');
-      a.classList.add('top-right');
-      a.classList.add('quarto-color-scheme-toggle');
-      a.href = "";
-      a.onclick = function() { try { window.quartoToggleColorScheme(); } catch {} return false; };
+      const toggle = window.document.createElement('button');
+      toggle.type = "button";
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-checked", "false");
+      toggle.classList.add('top-right');
+      toggle.classList.add('quarto-color-scheme-toggle');
+      toggle.setAttribute("aria-label", "Toggle dark mode");
+      toggle.onclick = function() { try { window.quartoToggleColorScheme(); } catch {} return false; };
       const i = window.document.createElement("i");
       i.classList.add('bi');
-      a.appendChild(i);
-      window.document.body.appendChild(a);
+      toggle.appendChild(i);
+      // Put the toggle in a landmark of its own, so that landmark navigation
+      // can reach it.
+      //
+      // The container is always a fresh direct child of body, and the toggle is
+      // never moved into page furniture that the theme or the author controls.
+      // The toggle is positioned against the page, so any ancestor that
+      // establishes a containing block captures it: a positioned element or a
+      // grid for position: absolute, and transform, filter, will-change or
+      // contain for position: fixed. A direct child of body has none of these
+      // to inherit, and the shift when one appears is silent and visual.
+      //
+      // ARIA says a document should have at most one banner, and axe reports a
+      // duplicate whether or not the banners carry distinct labels. So use a
+      // header when the page has no banner yet, and a named region otherwise.
+      //
+      // A header is a banner wherever it sits, unless it is inside sectioning
+      // content, so this cannot just look at the children of body: a custom
+      // page layout wraps the title block header in a plain div. An explicit
+      // role="banner" always counts.
+      const sectioning = 'article, aside, main, nav, section, [role="article"], [role="complementary"], [role="main"], [role="navigation"], [role="region"]';
+      const hasBanner = Array.from(
+        window.document.querySelectorAll('header:not([role]), [role="banner"]')
+      ).some(function(el) {
+        return el.hasAttribute("role") || el.closest(sectioning) === null;
+      });
+      const container = window.document.createElement(hasBanner ? "div" : "header");
+      if (hasBanner) {
+        container.setAttribute("role", "region");
+        container.setAttribute("aria-label", "Toggle dark mode");
+      }
+      container.classList.add('quarto-color-scheme-toggle-container');
+      container.appendChild(toggle);
+      window.document.body.appendChild(container);
     }
     setColorSchemeToggle(hasAlternateSentinel())
     const icon = "";
@@ -650,7 +695,8 @@ interval over replications: ConfidenceInterval(mean=np.float64(17.0), half_width
           return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
       }
       // Inspect non-navigation links and adorn them if external
-     var links = window.document.querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      window.quartoDecorateExternalLinks = function (root) {
+     var links = (root || window.document).querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
       for (var i=0; i<links.length; i++) {
         const link = links[i];
         if (!isInternal(link.href)) {
@@ -659,8 +705,69 @@ interval over replications: ConfidenceInterval(mean=np.float64(17.0), half_width
           if (link.dataset.originalHref !== undefined) {
             link.href = link.dataset.originalHref;
           }
+          if (!link.classList.contains('no-external-icon')) {
+          }
         }
       }
+      };
+      window.quartoDecorateExternalLinks(window.document);
+    // Esc closes the popup (WCAG 1.4.13) and focus leaving both trigger and
+    // popup closes it (WCAG 2.4.11); tippy handles neither for interactive popups.
+    const hideOnEscAndFocusOut = {
+      name: 'hideOnEscAndFocusOut',
+      defaultValue: true,
+      fn(instance) {
+        const dismiss = () => {
+          // A show scheduled by the trigger delay would otherwise reopen it
+          instance.clearDelayTimeouts();
+          instance.hide();
+        };
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') {
+            return;
+          }
+          // Keep Esc from also reaching page handlers (e.g. reveal.js overview),
+          // except an open reveal.js slide menu, which Esc should close too.
+          // The menu handles keys only when its keyboard option is on.
+          const menuHandlesEsc = window.Reveal?.getPlugin?.('menu')?.isOpen() &&
+            window.Reveal.getConfig().menu?.keyboard !== false;
+          if (!menuHandlesEsc) {
+            event.stopPropagation();
+          }
+          if (instance.popper.contains(window.document.activeElement)) {
+            // Disabled while refocusing so the focus trigger does not reopen it
+            instance.disable();
+            instance.reference.focus();
+            instance.enable();
+          }
+          dismiss();
+        };
+        const onFocusOut = (event) => {
+          const target = event.relatedTarget;
+          if (target && !instance.reference.contains(target) &&
+              !instance.popper.contains(target)) {
+            dismiss();
+          }
+        };
+        // On the trigger too: a click trigger (code-annotations: select) has no
+        // blur handling. Attached for the instance's lifetime so leaving the
+        // trigger also cancels a show still pending on the trigger delay.
+        instance.reference.addEventListener('focusout', onFocusOut);
+        return {
+          onShow() {
+            window.document.addEventListener('keydown', onKeyDown, true);
+            instance.popper.addEventListener('focusout', onFocusOut);
+          },
+          onHide() {
+            window.document.removeEventListener('keydown', onKeyDown, true);
+            instance.popper.removeEventListener('focusout', onFocusOut);
+          },
+          onDestroy() {
+            instance.reference.removeEventListener('focusout', onFocusOut);
+          },
+        };
+      },
+    };
     function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
       const config = {
         allowHTML: true,
@@ -674,6 +781,7 @@ interval over replications: ConfidenceInterval(mean=np.float64(17.0), half_width
         interactiveBorder: 10,
         theme: 'quarto',
         placement: 'bottom-start',
+        plugins: [hideOnEscAndFocusOut],
       };
       if (contentFn) {
         config.content = contentFn;
@@ -836,44 +944,54 @@ interval over replications: ConfidenceInterval(mean=np.float64(17.0), half_width
           const lineIds = lines.map((line) => {
             return targetCell + "-" + line;
           })
-          let top = null;
-          let height = null;
-          let parent = null;
+          // Each band is positioned against its own containing block, which is
+          // not the offsetParent of the lines, so place it from client rects.
+          const placeBand = (band, firstEl, lastEl, codeBlock) => {
+            const container = band.offsetParent;
+            if (container === null) {
+              return;
+            }
+            const containerRect = container.getBoundingClientRect();
+            // Reveal.js scales slides with a transform, so convert client
+            // pixels back to the CSS pixels of the container.
+            const scale = containerRect.height / container.offsetHeight || 1;
+            const firstRect = firstEl.getBoundingClientRect();
+            const lastRect = lastEl.getBoundingClientRect();
+            const top = (firstRect.top - containerRect.top) / scale - container.clientTop + container.scrollTop;
+            const height = (lastRect.bottom - firstRect.top) / scale;
+            band.style.top = top - 2 + "px";
+            band.style.height = height + 4 + "px";
+            if (codeBlock) {
+              // Without the copy button wrapper, the containing block is wider
+              // than the code block, so span the code block explicitly.
+              const blockRect = codeBlock.getBoundingClientRect();
+              band.style.left = (blockRect.left - containerRect.left) / scale - container.clientLeft + container.scrollLeft + "px";
+              band.style.width = blockRect.width / scale + "px";
+            }
+          };
           if (lineIds.length > 0) {
-              //compute the position of the single el (top and bottom and make a div)
-              const el = window.document.getElementById(lineIds[0]);
-              top = el.offsetTop;
-              height = el.offsetHeight;
-              parent = el.parentElement.parentElement;
-            if (lineIds.length > 1) {
-              const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
-              const bottom = lastEl.offsetTop + lastEl.offsetHeight;
-              height = bottom - top;
+            const el = window.document.getElementById(lineIds[0]);
+            const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+            const parent = el.parentElement.parentElement;
+            // cook up a div (if necessary) and position it
+            let div = window.document.getElementById("code-annotation-line-highlight");
+            if (div === null) {
+              div = window.document.createElement("div");
+              div.setAttribute("id", "code-annotation-line-highlight");
+              div.style.position = 'absolute';
+              parent.appendChild(div);
             }
-            if (top !== null && height !== null && parent !== null) {
-              // cook up a div (if necessary) and position it 
-              let div = window.document.getElementById("code-annotation-line-highlight");
-              if (div === null) {
-                div = window.document.createElement("div");
-                div.setAttribute("id", "code-annotation-line-highlight");
-                div.style.position = 'absolute';
-                parent.appendChild(div);
-              }
-              div.style.top = top - 2 + "px";
-              div.style.height = height + 4 + "px";
-              div.style.left = 0;
-              let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
-              if (gutterDiv === null) {
-                gutterDiv = window.document.createElement("div");
-                gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
-                gutterDiv.style.position = 'absolute';
-                const codeCell = window.document.getElementById(targetCell);
-                const gutter = codeCell.querySelector('.code-annotation-gutter');
-                gutter.appendChild(gutterDiv);
-              }
-              gutterDiv.style.top = top - 2 + "px";
-              gutterDiv.style.height = height + 4 + "px";
+            placeBand(div, el, lastEl, parent.closest("div.sourceCode") || parent);
+            let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+            if (gutterDiv === null) {
+              gutterDiv = window.document.createElement("div");
+              gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+              gutterDiv.style.position = 'absolute';
+              const codeCell = window.document.getElementById(targetCell);
+              const gutter = codeCell.querySelector('.code-annotation-gutter');
+              gutter.appendChild(gutterDiv);
             }
+            placeBand(gutterDiv, el, lastEl);
             selectedAnnoteEl = annoteEl;
           }
         };
@@ -971,6 +1089,9 @@ interval over replications: ConfidenceInterval(mean=np.float64(17.0), half_width
       }
     }
   });
+  </script>
+  <script type="application/javascript">
+  window.quartoScrollableRegionsLabels = {"code":"Scrollable code","output":"Scrollable output"};
   </script>
 </div> <!-- /content -->
 <footer class="footer">

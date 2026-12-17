@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
 
 <meta charset="utf-8">
-<meta name="generator" content="quarto-1.10.20">
+<meta name="generator" content="quarto-1.11.9">
 
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
 
@@ -73,16 +73,17 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <meta name="quarto:offset" content="../">
 <script src="../site_libs/quarto-html/quarto.js" type="module"></script>
 <script src="../site_libs/quarto-html/tabsets/tabsets.js" type="module"></script>
+<script src="../site_libs/quarto-html/scrollable-regions/scrollable-regions.js" type="module"></script>
 <script src="../site_libs/quarto-html/popper.min.js"></script>
 <script src="../site_libs/quarto-html/tippy.umd.min.js"></script>
 <script src="../site_libs/quarto-html/anchor.min.js"></script>
 <link href="../site_libs/quarto-html/tippy.css" rel="stylesheet">
-<link href="../site_libs/quarto-html/quarto-syntax-highlighting-17888a1159294d3eb470f19f6f52f5a5.css" rel="stylesheet" class="quarto-color-scheme" id="quarto-text-highlighting-styles">
-<link href="../site_libs/quarto-html/quarto-syntax-highlighting-dark-0ae969d3293726db143f6e9eb89af930.css" rel="stylesheet" class="quarto-color-scheme quarto-color-alternate" id="quarto-text-highlighting-styles">
+<link href="../site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" class="quarto-color-scheme" id="quarto-text-highlighting-styles">
+<link href="../site_libs/quarto-html/quarto-syntax-highlighting-dark-447e42e69aaa9833c0ba1b986f430b20.css" rel="stylesheet" class="quarto-color-scheme quarto-color-alternate" id="quarto-text-highlighting-styles">
 <script src="../site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="../site_libs/bootstrap/bootstrap-b8eb326c1694615cb8798ee5be5c4f97.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme" id="quarto-bootstrap" data-mode="light">
-<link href="../site_libs/bootstrap/bootstrap-dark-0cb038b841f29af416f13e4972f47c1b.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme quarto-color-alternate" id="quarto-bootstrap" data-mode="dark">
+<link href="../site_libs/bootstrap/bootstrap-72ffebf221b6d51fe559176bf25d2cfb.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme" id="quarto-bootstrap" data-mode="light">
+<link href="../site_libs/bootstrap/bootstrap-dark-f725faf2d14535c4e3ee202a792446da.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme quarto-color-alternate" id="quarto-bootstrap" data-mode="dark">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -116,7 +117,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link rel="stylesheet" href="../vidigi_docs/styles.css">
 </head>
 
-<body class="nav-fixed quarto-dark"><script id="quarto-html-before-body" type="application/javascript">
+<body class="nav-fixed quarto-dark"><a id="quarto-skip-link" class="visually-hidden-focusable" href="#quarto-document-content">Skip to main content</a><script id="quarto-html-before-body" type="application/javascript">
     const toggleBodyColorMode = (bsSheetEl) => {
       const mode = bsSheetEl.getAttribute("data-mode");
       const bodyEl = window.document.querySelector("body");
@@ -139,6 +140,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
       for (let i=0; i < toggles.length; i++) {
         const toggle = toggles[i];
         if (toggle) {
+          toggle.setAttribute("aria-checked", alternate ? "true" : "false");
           if (alternate) {
             toggle.classList.add("alternate");
           } else {
@@ -168,13 +170,19 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
       manageTransitions('#quarto-margin-sidebar .nav-link', true);
       // Switch the toggles
       setColorSchemeToggle(alternate)
-      // Hack to workaround the fact that safari doesn't
-      // properly recolor the scrollbar when toggling (#1455)
+    }
+    // Hack to workaround the fact that safari doesn't
+    // properly recolor the scrollbar when toggling (#1455).
+    // Not run on load: stylesheets are set before first paint there, and
+    // scrolling would undo the scroll to a URL fragment (#14973).
+    // The one pixel nudge keeps the reader where they were.
+    const refreshSafariScrollbar = () => {
       if (navigator.userAgent.indexOf('Safari') > 0 && navigator.userAgent.indexOf('Chrome') == -1) {
         manageTransitions("body", false);
-        window.scrollTo(0, 1);
+        const scrollY = window.scrollY;
+        window.scrollTo(0, scrollY > 0 ? scrollY - 1 : 1);
         setTimeout(() => {
-          window.scrollTo(0, 0);
+          window.scrollTo(0, scrollY);
           manageTransitions("body", true);
         }, 40);
       }
@@ -266,6 +274,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
       // Read the current dark / light value
       let toAlternate = !hasAlternateSentinel();
       toggleColorMode(toAlternate);
+      refreshSafariScrollbar();
       setStyleSentinel(toAlternate);
       toggleGiscusIfUsed(toAlternate, darkModeDefault);
       window.dispatchEvent(new Event('resize'));
@@ -280,15 +289,14 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 
 <div id="quarto-search-results"></div>
   <header id="quarto-header" class="headroom fixed-top">
-    <nav class="navbar navbar-expand-lg " data-bs-theme="dark">
+    <nav class="navbar navbar-expand-lg " data-bs-theme="dark" aria-label="Site">
       <div class="navbar-container container-fluid">
       <div class="navbar-brand-container mx-auto">
     <a class="navbar-brand" href="../index.html">
     <span class="navbar-title">vidigi</span>
     </a>
   </div>
-            <div id="quarto-search" class="" title="Search"></div>
-          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" role="menu" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
+          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
   <span class="navbar-toggler-icon"></span>
 </button>
           <div class="collapse navbar-collapse" id="navbarCollapse">
@@ -363,8 +371,9 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </ul>
           </div> <!-- /navcollapse -->
             <div class="quarto-navbar-tools">
-  <a href="" class="quarto-color-scheme-toggle quarto-navigation-tool  px-1" onclick="window.quartoToggleColorScheme(); return false;" title="Toggle dark mode"><i class="bi"></i></a>
+  <button type="button" role="switch" aria-checked="false" class="quarto-color-scheme-toggle quarto-navigation-tool  px-1" onclick="window.quartoToggleColorScheme(); return false;" title="Toggle dark mode" aria-label="Toggle dark mode"><i class="bi"></i></button>
 </div>
+            <div id="quarto-search" class="" title="Search"></div>
       </div> <!-- /container-fluid -->
     </nav>
 </header>
@@ -373,51 +382,58 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <!-- sidebar -->
 <!-- margin-sidebar -->
     <div id="quarto-margin-sidebar" class="sidebar margin-sidebar">
-        <nav id="TOC" role="doc-toc" class="toc-active" data-toc-expanded="3">
+        <nav id="TOC" role="doc-toc" aria-labelledby="toc-title" class="toc-active" data-toc-expanded="3">
     <h2 id="toc-title">On this page</h2>
    
   <ul>
-  <li><a href="#section" id="toc-section" class="nav-link active" data-scroll-target="#section">2.0.0</a>
+  <li><a href="#section" id="toc-section" class="nav-link active" data-scroll-target="#section">2.1.0</a>
   <ul class="collapse">
   <li><a href="#breaking-changes" id="toc-breaking-changes" class="nav-link" data-scroll-target="#breaking-changes">⚠️ Breaking changes</a></li>
   <li><a href="#new-features" id="toc-new-features" class="nav-link" data-scroll-target="#new-features">New features</a></li>
+  <li><a href="#fixes" id="toc-fixes" class="nav-link" data-scroll-target="#fixes">Fixes</a></li>
+  <li><a href="#testing" id="toc-testing" class="nav-link" data-scroll-target="#testing">Testing</a></li>
+  </ul></li>
+  <li><a href="#section-1" id="toc-section-1" class="nav-link" data-scroll-target="#section-1">2.0.0</a>
+  <ul class="collapse">
+  <li><a href="#breaking-changes-1" id="toc-breaking-changes-1" class="nav-link" data-scroll-target="#breaking-changes-1">⚠️ Breaking changes</a></li>
+  <li><a href="#new-features-1" id="toc-new-features-1" class="nav-link" data-scroll-target="#new-features-1">New features</a></li>
   <li><a href="#new-metrics" id="toc-new-metrics" class="nav-link" data-scroll-target="#new-metrics">New metrics</a></li>
   <li><a href="#new-plots" id="toc-new-plots" class="nav-link" data-scroll-target="#new-plots">New plots</a></li>
   <li><a href="#new-examples" id="toc-new-examples" class="nav-link" data-scroll-target="#new-examples">New examples</a></li>
-  <li><a href="#fixes" id="toc-fixes" class="nav-link" data-scroll-target="#fixes">Fixes</a></li>
+  <li><a href="#fixes-1" id="toc-fixes-1" class="nav-link" data-scroll-target="#fixes-1">Fixes</a></li>
   <li><a href="#deprecations" id="toc-deprecations" class="nav-link" data-scroll-target="#deprecations">Deprecations</a></li>
-  <li><a href="#testing" id="toc-testing" class="nav-link" data-scroll-target="#testing">Testing</a></li>
+  <li><a href="#testing-1" id="toc-testing-1" class="nav-link" data-scroll-target="#testing-1">Testing</a></li>
   </ul></li>
-  <li><a href="#section-1" id="toc-section-1" class="nav-link" data-scroll-target="#section-1">1.3.1</a></li>
-  <li><a href="#section-2" id="toc-section-2" class="nav-link" data-scroll-target="#section-2">1.3.0</a>
+  <li><a href="#section-2" id="toc-section-2" class="nav-link" data-scroll-target="#section-2">1.3.1</a></li>
+  <li><a href="#section-3" id="toc-section-3" class="nav-link" data-scroll-target="#section-3">1.3.0</a>
   <ul class="collapse">
   <li><a href="#enhancements" id="toc-enhancements" class="nav-link" data-scroll-target="#enhancements">Enhancements</a></li>
-  <li><a href="#fixes-1" id="toc-fixes-1" class="nav-link" data-scroll-target="#fixes-1">Fixes</a></li>
+  <li><a href="#fixes-2" id="toc-fixes-2" class="nav-link" data-scroll-target="#fixes-2">Fixes</a></li>
   <li><a href="#new-examples-1" id="toc-new-examples-1" class="nav-link" data-scroll-target="#new-examples-1">New examples</a></li>
   </ul></li>
-  <li><a href="#section-3" id="toc-section-3" class="nav-link" data-scroll-target="#section-3">1.2.2</a>
+  <li><a href="#section-4" id="toc-section-4" class="nav-link" data-scroll-target="#section-4">1.2.2</a>
   <ul class="collapse">
   <li><a href="#examples" id="toc-examples" class="nav-link" data-scroll-target="#examples">Examples</a></li>
-  <li><a href="#fixes-2" id="toc-fixes-2" class="nav-link" data-scroll-target="#fixes-2">Fixes</a></li>
+  <li><a href="#fixes-3" id="toc-fixes-3" class="nav-link" data-scroll-target="#fixes-3">Fixes</a></li>
   </ul></li>
-  <li><a href="#section-4" id="toc-section-4" class="nav-link" data-scroll-target="#section-4">1.2.1</a></li>
-  <li><a href="#section-5" id="toc-section-5" class="nav-link" data-scroll-target="#section-5">1.2.0</a></li>
-  <li><a href="#section-6" id="toc-section-6" class="nav-link" data-scroll-target="#section-6">1.1.1</a></li>
-  <li><a href="#section-7" id="toc-section-7" class="nav-link" data-scroll-target="#section-7">1.1.0</a></li>
-  <li><a href="#section-8" id="toc-section-8" class="nav-link" data-scroll-target="#section-8">1.0.2</a></li>
-  <li><a href="#section-9" id="toc-section-9" class="nav-link" data-scroll-target="#section-9">1.0.1</a></li>
-  <li><a href="#section-10" id="toc-section-10" class="nav-link" data-scroll-target="#section-10">1.0.0</a>
+  <li><a href="#section-5" id="toc-section-5" class="nav-link" data-scroll-target="#section-5">1.2.1</a></li>
+  <li><a href="#section-6" id="toc-section-6" class="nav-link" data-scroll-target="#section-6">1.2.0</a></li>
+  <li><a href="#section-7" id="toc-section-7" class="nav-link" data-scroll-target="#section-7">1.1.1</a></li>
+  <li><a href="#section-8" id="toc-section-8" class="nav-link" data-scroll-target="#section-8">1.1.0</a></li>
+  <li><a href="#section-9" id="toc-section-9" class="nav-link" data-scroll-target="#section-9">1.0.2</a></li>
+  <li><a href="#section-10" id="toc-section-10" class="nav-link" data-scroll-target="#section-10">1.0.1</a></li>
+  <li><a href="#section-11" id="toc-section-11" class="nav-link" data-scroll-target="#section-11">1.0.0</a>
   <ul class="collapse">
   <li><a href="#changelog" id="toc-changelog" class="nav-link" data-scroll-target="#changelog">Changelog</a>
   <ul class="collapse">
-  <li><a href="#breaking-changes-1" id="toc-breaking-changes-1" class="nav-link" data-scroll-target="#breaking-changes-1">BREAKING CHANGES</a></li>
+  <li><a href="#breaking-changes-2" id="toc-breaking-changes-2" class="nav-link" data-scroll-target="#breaking-changes-2">BREAKING CHANGES</a></li>
   <li><a href="#bugfixes" id="toc-bugfixes" class="nav-link" data-scroll-target="#bugfixes">BUGFIXES</a></li>
   <li><a href="#other" id="toc-other" class="nav-link" data-scroll-target="#other">OTHER</a></li>
   </ul></li>
   <li><a href="#migration-guide-vidigi-0.0.4-1.0.0" id="toc-migration-guide-vidigi-0.0.4-1.0.0" class="nav-link" data-scroll-target="#migration-guide-vidigi-0.0.4-1.0.0">🚀 Migration Guide: <code>vidigi</code> 0.0.4 → 1.0.0</a>
   <ul class="collapse">
-  <li><a href="#breaking-changes-2" id="toc-breaking-changes-2" class="nav-link" data-scroll-target="#breaking-changes-2">⚠️ Breaking Changes</a></li>
-  <li><a href="#new-features-1" id="toc-new-features-1" class="nav-link" data-scroll-target="#new-features-1">✨ New Features</a></li>
+  <li><a href="#breaking-changes-3" id="toc-breaking-changes-3" class="nav-link" data-scroll-target="#breaking-changes-3">⚠️ Breaking Changes</a></li>
+  <li><a href="#new-features-2" id="toc-new-features-2" class="nav-link" data-scroll-target="#new-features-2">✨ New Features</a></li>
   <li><a href="#what-you-should-do" id="toc-what-you-should-do" class="nav-link" data-scroll-target="#what-you-should-do">✅ What You Should Do</a></li>
   </ul></li>
   </ul></li>
@@ -425,16 +441,89 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </nav>
     </div>
 <!-- main -->
-<main class="content" id="quarto-document-content"><header id="title-block-header" class="quarto-title-block"></header>
+<main class="content" id="quarto-document-content" tabindex="-1"><header id="title-block-header" class="quarto-title-block"></header>
 
 
 
 
 
 <section id="section" class="level1">
-<h1>2.0.0</h1>
+<h1>2.1.0</h1>
 <section id="breaking-changes" class="level3">
 <h3 class="anchored" data-anchor-id="breaking-changes">⚠️ Breaking changes</h3>
+<ul>
+<li>Bug fix that changes results: <code>VidigiStore</code> / <code>VidigiPriorityStore</code> <code>.cancel_get()</code> used to lose a resource unit for good when the request was granted in the same simulated instant its owner gave up on it. That bug is fixed, and the unit is now returned. It is listed here because a model that was hitting the bug - one that models reneging with integer, rounded or otherwise deterministic times, so a release and a patience timeout can land on the same instant - was running with a shrinking resource pool, and will now give different results with no change to its code. Models whose times are continuous are unaffected</li>
+</ul>
+</section>
+<section id="new-features" class="level3">
+<h3 class="anchored" data-anchor-id="new-features">New features</h3>
+<ul>
+<li><code>reshape_for_animations</code> has a new vectorised <code>engine="numpy"</code>, now the default, which builds every snapshot in one pass instead of re-filtering and re-sorting the whole event log once per snapshot. The original implementation remains available as <code>engine="pandas"</code>
+<ul>
+<li><strong>Output is identical to 2.0.0</strong> - every value, dtype, column and row position, error and warning - so nothing changes for callers on the defaults. The numpy engine ranks rows by their index label, and where it cannot reproduce how pandas orders the labels - missing labels, mixed or categorical labels, <code>Int64</code> and other extension-dtype indexes - or the entity or event column is categorical, it hands the log to the pandas implementation instead, so the result is still identical. This was checked against the released 2.0.0 across a corpus of awkward logs (shuffled rows, tied times, repeated index labels, string IDs, NaN events and times, missing departures, warm-ups, overflow caps), and the two engines are now held to each other by tests that run in the normal suite</li>
+<li>5 to 7 seconds becomes a few hundredths of a second on a week-long, 10-minute-snapshot run, and a day at one-minute snapshots goes from about 7 seconds to under 0.1; the cost no longer grows with the number of snapshots times the length of the log</li>
+<li><code>animate_activity_log</code> takes <code>reshape_engine</code> to choose the engine, and the <code>EventLogger</code> / <code>TrialLogger</code> <code>.reshape_for_animations()</code> and <code>.animate_activity_log()</code> methods pass it on. <code>engine</code> / <code>reshape_engine</code> accept <code>"numpy"</code> or <code>"pandas"</code> (case-insensitive); anything else raises <code>ValueError</code> naming the options</li>
+<li>Everything built on <code>reshape_for_animations</code> gets faster with it: <code>queue_size_over_time</code>, <code>activity_occupancy_stats</code>, <code>plot_queue_size</code>, <code>plot_warm_up_diagnostic</code> and the <code>TrialLogger</code> methods that wrap them (<code>queue_size_over_time</code> over one simulated day at one-minute snapshots: about 7 seconds to 0.03). These use the default engine</li>
+<li>Long runs with fine snapshot spacing are processed in blocks of whole snapshots holding about 100,000 entity-snapshot pairs, which keeps peak memory low, including under Pyodide / stlite (a single snapshot is never split, so one with an enormous number of entities present still needs memory in proportion)</li>
+<li>Removed two <code>gc.collect()</code> calls from <code>reshape_for_animations</code>. Each found nothing to collect and left peak memory unchanged, but cost about 40 to 50 ms a call, which was a large fraction of the new engine’s run time</li>
+</ul></li>
+<li>New <code>entity_icon_by</code> / <code>entity_icon_map</code> arguments on <code>animate_activity_log</code> and <code>generate_animation_df</code>, for showing a different icon for particular values of an event-log column - e.g.&nbsp;<code>entity_icon_by="priority", entity_icon_map={1: "🚨", 2: "⚠️"}</code> - without dropping down to the three step-by-step functions and editing the <code>icon</code> column by hand
+<ul>
+<li>The icon follows the value on the entity’s latest event at each snapshot, like <code>entity_colour_by</code>, so it changes if the value does. This means the column has to be on every event of an entity’s journey, not only at arrival; wherever it is missing, the entity shows its normal icon. With <code>EventLogger</code>, declaring the column in the new <code>entity_attributes</code> (below) means it only needs logging once. If <code>entity_icon_by</code> names a column that is only on rows that are never drawn - typically arrival rows - the <code>ValueError</code> now says so and points to <code>entity_attributes</code></li>
+<li>Any value missing from the map keeps the entity’s normal icon (from <code>custom_entity_icon_list</code> or the default list), so a partial map such as <code>{1: "🚨"}</code> overrides just the values you name. The <code>+ n more</code> / gauge overflow label is never replaced</li>
+<li>Keys must equal the column’s values: an integer key matches <code>1.0</code> as well as <code>1</code>, but the string <code>"1"</code> matches neither. A key that matches no value in the animated window raises a <code>UserWarning</code> listing the values actually present, rather than silently doing nothing. Passing only one of the two arguments, or an <code>entity_icon_by</code> that is not a column of the data, raises <code>ValueError</code></li>
+<li>Unlike <code>entity_colour_by</code>, this works with plain emoji, so no icon font is needed; with <code>entity_icon_font</code> the map’s values are that font’s codepoints or ligature names</li>
+<li>The default <code>None</code> is a no-op: output is identical to omitting the arguments, and nothing changes for existing callers</li>
+<li><code>EventLogger</code> / <code>TrialLogger.animate_activity_log</code> accept both through their existing <code>**kwargs</code></li>
+<li><code>example_3_simplest_case_priority_resource</code> and <code>example_7_simplest_case_priority_resource_storewrapper</code> now lead with this, keeping the step-by-step version as a “full control” section for logic a lookup can’t express; <code>feat_custom_icons</code> gains a section on it</li>
+</ul></li>
+<li>New <code>entity_attributes</code> argument on <code>EventLogger</code>, for values that belong to an entity rather than an event - e.g.&nbsp;<code>EventLogger(env=env, entity_attributes=["priority"])</code>, then <code>log_arrival(entity_id=1, priority=1)</code>. Once logged, the value is carried onto every later row for that entity, so it can drive <code>entity_icon_by</code>, <code>entity_colour_by</code> or analysis without being passed on every logging call (closes #236)
+<ul>
+<li>A later value replaces the carried one from that row on (e.g.&nbsp;re-triage), and a value passed explicitly on a row always wins on that row. Values are carried in logging-call order, kept separately per entity and per <code>run_number</code>, and only declared fields are carried. Passing <code>None</code> to a <code>log_*</code> helper does not clear a value, as the helpers drop <code>None</code> fields before they reach the log</li>
+<li>Rows logged automatically by <code>VidigiStore</code> / <code>VidigiPriorityStore</code> (<code>logger=</code> + <code>entity_id=</code>) go through the same logger, so they inherit the value too - no need to pass priority to the store’s logging</li>
+<li>Opt-in <code>backfill_entity_attributes=True</code> also writes an attribute’s <em>first</em> value onto that entity’s earlier rows, e.g.&nbsp;for a priority only assigned at triage but wanted on every row for analysis; later changes still apply forwards only. Earlier rows are updated in place, so a list already taken from <code>get_log()</code> changes too, while an earlier <code>to_dataframe()</code> does not. Leave it off to animate the moment a value is assigned</li>
+<li>Core fields (<code>entity_id</code>, <code>event_type</code>, <code>event</code>, <code>time</code>, <code>run_number</code>, <code>timestamp</code>, <code>resource_id</code>) cannot be declared, and <code>backfill_entity_attributes=True</code> without <code>entity_attributes</code> raises <code>ValueError</code>. Rows loaded with <code>from_csv</code> are not changed</li>
+<li>The default <code>None</code> is a no-op: the log is identical to omitting it, and nothing changes for existing callers</li>
+<li><code>example_3_simplest_case_priority_resource</code> and <code>example_7_simplest_case_priority_resource_storewrapper</code> now log with <code>EventLogger</code>, recording priority once on arrival (example 7 lets the store log treatment start/end); their event logs now use the standard <code>entity_id</code> / <code>run_number</code> column names and a <code>priority</code> column in place of <code>patient</code> / <code>run</code> / <code>pathway</code>. <code>feat_event_logger</code> gains a section on it</li>
+</ul></li>
+</ul>
+</section>
+<section id="fixes" class="level3">
+<h3 class="anchored" data-anchor-id="fixes">Fixes</h3>
+<ul>
+<li><strong>BREAKING:</strong> Fixed a bug where <code>cancel_get</code> permanently lost a resource unit when the request was granted in the same simulated instant it was cancelled
+<ul>
+<li>Why this is listed as breaking: it is a correction, not a feature, but a model that was hitting the bug has been running with a shrinking pool, so fixing it changes its results without the caller changing any code</li>
+<li>The pattern is <code>result = yield req | env.timeout(patience)</code> followed by <code>store.cancel_get(req)</code> when <code>req not in result</code>. If a unit is handed over at exactly the moment the patience timeout fires, the request has been granted (the unit is in <code>req.value</code>) but the entity never receives it, because it is not yet in <code>result</code>. <code>cancel_get</code> found nothing queued to remove and did nothing, so the unit was never returned. Each such event shrank the pool by one for the rest of the run; given enough of them the pool emptied, every later entity reneged, and nothing raised an error. <code>cancel_get</code> now returns the unit to the store</li>
+<li>This needs a release and a patience timeout on the same instant, so it depends on how times are generated. In a test run (3 units, 50 runs of 2,000 arrivals) it damaged the pool in every run with integer times, in 34 to 50 of 50 with times rounded to 0.1, and in none with continuous times. Models drawing from continuous distributions (such as the <code>sim_tools</code> distributions most examples use) are unaffected, and <code>feat_repeating_overlay</code> produces an identical event log</li>
+<li>Both store types were affected, although which orders of events produce the tie differs between them</li>
+<li>A request that has already been <em>processed</em> (the entity received the unit) is unchanged: <code>cancel_get</code> still does not return it, and you return it with <code>put()</code> / <code>return_item()</code> as before</li>
+<li>If you worked around the loss by calling <code>put(req.value)</code> yourself before <code>cancel_get</code>, remove that. Returning the unit twice now raises the existing “returned twice” <code>ValueError</code> rather than silently growing the pool</li>
+<li>With <code>logger=</code> and <code>entity_id=</code>, a request cancelled this way no longer logs a <code>resource_use</code> row for the entity that left, which had no matching <code>resource_use_end</code></li>
+</ul></li>
+<li>Reneging inside a <code>with store.request() as req:</code> block no longer emits a false “request was never awaited” warning
+<ul>
+<li>Calling <code>cancel_get(req)</code> inside the block marks the request as given up on, so leaving the block does nothing further. Previously the block mistook it for an abandoned request and warned, and when the unit had been granted in the same instant it would also have tried to return it a second time</li>
+</ul></li>
+</ul>
+</section>
+<section id="testing" class="level3">
+<h3 class="anchored" data-anchor-id="testing">Testing</h3>
+<ul>
+<li>Test count 1355 -&gt; 2042 (collected locally with streamlit installed, which CI does not have, so CI’s own totals are lower)
+<ul>
+<li>Reneging is now tested at the exact instant a request is granted and cancelled, which previously went unexercised because the existing reneging tests used times that never tied. The tests assert that the unit comes back, that later entities are still served, that no phantom <code>resource_use</code> row is logged, and that the context-manager form neither double-returns nor warns, for both store types. They guard against a pool silently shrinking</li>
+<li>New parity tests hold the <code>numpy</code> and <code>pandas</code> reshape engines to each other on a corpus of awkward logs (shuffled and duplicated index labels, tied times, NaN events and times, missing departures, string IDs, warm-ups, overflow caps), on random logs, and with the numpy engine forced to work in many tiny blocks so the block boundaries are exercised. They guard against the two engines drifting apart, and against output quietly changing when the engine is swapped</li>
+<li>A harness in <code>dev/engine_baseline.py</code> compares the corpus’s output with that of the released 2.0.0, as a release gate</li>
+<li>The numpy engine is also run against a simulated 32-bit <code>intp</code>, as in Pyodide, to catch integer-width mistakes that a 64-bit machine would not reveal</li>
+</ul></li>
+</ul>
+</section>
+</section>
+<section id="section-1" class="level1">
+<h1>2.0.0</h1>
+<section id="breaking-changes-1" class="level3">
+<h3 class="anchored" data-anchor-id="breaking-changes-1">⚠️ Breaking changes</h3>
 <ul>
 <li>Event logs containing more than one simulation run are now <strong>rejected</strong> by all four animation functions instead of being silently blended into a single animation. If you were passing an unfiltered multi-run log, you were not getting the animation you thought you were; filter to one replication first.</li>
 <li>Exit steps are written to your <code>event_type_col_name</code> column instead of a hardcoded <code>event_type</code> column — output of <code>reshape_for_animations</code> changes if you pass a custom event type column name.</li>
@@ -450,8 +539,8 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <li>The default resource dot (no <code>custom_resource_icon</code> and no per-event <code>EventPosition.resource_icon</code> glyph override) now honours <code>resource_icon_size</code> instead of a hardcoded <code>size=15</code> marker. Since <code>resource_icon_size</code> defaults to <code>24</code>, any animation that never set it will now show a larger default dot. Closes #120.</li>
 </ul>
 </section>
-<section id="new-features" class="level3">
-<h3 class="anchored" data-anchor-id="new-features">New features</h3>
+<section id="new-features-1" class="level3">
+<h3 class="anchored" data-anchor-id="new-features-1">New features</h3>
 <ul>
 <li>New <code>stage_label_offset</code> argument on <code>animate_activity_log</code> and <code>generate_animation</code>, controlling the gap between an auto-generated stage label (<code>display_stage_labels=True</code>) and the front of its queue/resources - previously a hardcoded <code>10</code> data units, which could look squashed against larger icon sizes (closes #122)
 <ul>
@@ -984,8 +1073,8 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <li>New <em>Migrating to 2.0.0</em> page in the site navbar (<code>vidigi_docs/migrating_to_2_0_0.qmd</code>), an action-oriented checklist of this release’s breaking changes and deprecations with before/after code, separate from the full changelog</li>
 </ul>
 </section>
-<section id="fixes" class="level3">
-<h3 class="anchored" data-anchor-id="fixes">Fixes</h3>
+<section id="fixes-1" class="level3">
+<h3 class="anchored" data-anchor-id="fixes-1">Fixes</h3>
 <ul>
 <li>Documentation deployments now invalidate cached page executions when Python models or CSV data under <code>examples/</code> change, preventing stale notebook results while retaining cache reuse for text-only edits (#231).</li>
 <li><strong>BREAKING:</strong> Multi-replication event logs are rejected rather than silently blended
@@ -1151,8 +1240,8 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </ul></li>
 </ul>
 </section>
-<section id="testing" class="level3">
-<h3 class="anchored" data-anchor-id="testing">Testing</h3>
+<section id="testing-1" class="level3">
+<h3 class="anchored" data-anchor-id="testing-1">Testing</h3>
 <p>Test coverage grew from 31 to 1346 tests, concentrated on the parts of the pipeline where a mistake changes what the animation <em>shows</em>, or what the reported numbers <em>say</em>, rather than raising an error.</p>
 <ul>
 <li>Backend aliases must return complete animation timelines; resource comparisons use different scenario capacities; and Welch’s test is checked against an independently calculated p-value for unequal sample sizes and variances. These assertions catch failures that previously passed unnoticed.</li>
@@ -1232,7 +1321,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </ul>
 </section>
 </section>
-<section id="section-1" class="level1">
+<section id="section-2" class="level1">
 <h1>1.3.1</h1>
 <ul>
 <li>Add support for pandas 3.13 and 3.14</li>
@@ -1243,7 +1332,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <li>Handle pandas FutureWarning around TimeDeltaIndex unit keyword deprecation for Pandas 2.2.0 and above</li>
 </ul>
 </section>
-<section id="section-2" class="level1">
+<section id="section-3" class="level1">
 <h1>1.3.0</h1>
 <section id="enhancements" class="level3">
 <h3 class="anchored" data-anchor-id="enhancements">Enhancements</h3>
@@ -1255,8 +1344,8 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </ul></li>
 </ul>
 </section>
-<section id="fixes-1" class="level3">
-<h3 class="anchored" data-anchor-id="fixes-1">Fixes</h3>
+<section id="fixes-2" class="level3">
+<h3 class="anchored" data-anchor-id="fixes-2">Fixes</h3>
 <ul>
 <li>Changes to generate_animation_df to fix bug where entities would sometimes seem to reappear from the top left for their final exit step</li>
 <li>Change default for step_snapshot_max to 60 (from 50) so that if you use the default for this and wrap_queues_at (20), you won’t end up triggering a warning (thanks <a href="https://github.com/amyheather">Amy</a>!)</li>
@@ -1270,7 +1359,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </ul>
 </section>
 </section>
-<section id="section-3" class="level1">
+<section id="section-4" class="level1">
 <h1>1.2.2</h1>
 <section id="examples" class="level3">
 <h3 class="anchored" data-anchor-id="examples">Examples</h3>
@@ -1278,8 +1367,8 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <li>New example available of how to use vidigi to visualise an agent based simulation</li>
 </ul>
 </section>
-<section id="fixes-2" class="level3">
-<h3 class="anchored" data-anchor-id="fixes-2">Fixes</h3>
+<section id="fixes-3" class="level3">
+<h3 class="anchored" data-anchor-id="fixes-3">Fixes</h3>
 <ul>
 <li>Fixes to custom hover data assignment so that custom hover fields are now available</li>
 <li>Fixes to custom hover data assignment in case of no scenario being specified</li>
@@ -1287,7 +1376,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </ul>
 </section>
 </section>
-<section id="section-4" class="level1">
+<section id="section-5" class="level1">
 <h1>1.2.1</h1>
 <ul>
 <li>Major redesign of documentation</li>
@@ -1295,7 +1384,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <li>Add extra debug print statement to show start time of first animation transformation step.</li>
 </ul>
 </section>
-<section id="section-5" class="level1">
+<section id="section-6" class="level1">
 <h1>1.2.0</h1>
 <ul>
 <li>[EXPERIMENTAL] Add support for creating directly-follows-graphs (process maps) from vidigi event logs
@@ -1307,13 +1396,13 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </ul>
 <p>e.g. <img src="assets\2026-01-08-18-03-34.png" class="img-fluid"></p>
 </section>
-<section id="section-6" class="level1">
+<section id="section-7" class="level1">
 <h1>1.1.1</h1>
 <ul>
 <li>Fix minor bug with default hover text where incorrect/confusing time unit could display next to snapshot time in hover</li>
 </ul>
 </section>
-<section id="section-7" class="level1">
+<section id="section-8" class="level1">
 <h1>1.1.0</h1>
 <ul>
 <li>Add TrialLogger class, allowing storage of multiple EventLogger objects and access to new helper functions for trial summarisation and plotting</li>
@@ -1332,13 +1421,13 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <li>Added some very basic tests for reshape_for_animations function</li>
 </ul>
 </section>
-<section id="section-8" class="level1">
+<section id="section-9" class="level1">
 <h1>1.0.2</h1>
 <ul>
 <li>Bump minimum Python version to 3.10 to simplify support for install across both conda-forge and python. 3.9 is no longer going to be supported after October 2025.</li>
 </ul>
 </section>
-<section id="section-9" class="level1">
+<section id="section-10" class="level1">
 <h1>1.0.1</h1>
 <ul>
 <li>Added ‘background_image_opacity’ argument to generate_animation and animate_activity_log. Default opacity is 0.5, which matches the previous hardcoded value.</li>
@@ -1354,13 +1443,13 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <li>Experimental: Added a graph objects backend (alternative to plotly express). This is not recommended for active use - it primarily exists to help explore ways in which further customisations could be applied to the plot.</li>
 </ul>
 </section>
-<section id="section-10" class="level1">
+<section id="section-11" class="level1">
 <h1>1.0.0</h1>
 <p>Migration guide below!</p>
 <section id="changelog" class="level2">
 <h2 class="anchored" data-anchor-id="changelog">Changelog</h2>
-<section id="breaking-changes-1" class="level3">
-<h3 class="anchored" data-anchor-id="breaking-changes-1">BREAKING CHANGES</h3>
+<section id="breaking-changes-2" class="level3">
+<h3 class="anchored" data-anchor-id="breaking-changes-2">BREAKING CHANGES</h3>
 <ul>
 <li>significant changes to <code>VidigiPriorityStore</code>
 <ul>
@@ -1451,8 +1540,8 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <h2 class="anchored" data-anchor-id="migration-guide-vidigi-0.0.4-1.0.0">🚀 Migration Guide: <code>vidigi</code> 0.0.4 → 1.0.0</h2>
 <p>This guide will help you update your code and workflows to work with <code>vidigi</code> version <strong>1.0.0</strong>, which includes <strong>breaking changes</strong>, <strong>new features</strong>, and <strong>important bug fixes</strong>.</p>
 <hr>
-<section id="breaking-changes-2" class="level3">
-<h3 class="anchored" data-anchor-id="breaking-changes-2">⚠️ Breaking Changes</h3>
+<section id="breaking-changes-3" class="level3">
+<h3 class="anchored" data-anchor-id="breaking-changes-3">⚠️ Breaking Changes</h3>
 <section id="default-entity-column-name" class="level4">
 <h4 class="anchored" data-anchor-id="default-entity-column-name">1. Default Entity Column Name</h4>
 <p><strong>Was:</strong> <code>'patient'</code> <strong>Now:</strong> <code>'entity_id'</code></p>
@@ -1535,8 +1624,8 @@ animate_activity_log(event_log,  event_position_df, entity_col_name="patient")</
 </section>
 </section>
 </section>
-<section id="new-features-1" class="level3">
-<h3 class="anchored" data-anchor-id="new-features-1">✨ New Features</h3>
+<section id="new-features-2" class="level3">
+<h3 class="anchored" data-anchor-id="new-features-2">✨ New Features</h3>
 <section id="flexible-column-names" class="level4">
 <h4 class="anchored" data-anchor-id="flexible-column-names">✅ Flexible Column Names</h4>
 <p>You can now customize column names in the animation and animation prep functions, meaning you are no longer tied to using ‘patient’ for your entity IDs!</p>
@@ -1583,15 +1672,50 @@ animate_activity_log(event_log,  event_position_df, entity_col_name="patient")</
   window.document.addEventListener("DOMContentLoaded", function (event) {
     // Ensure there is a toggle, if there isn't float one in the top right
     if (window.document.querySelector('.quarto-color-scheme-toggle') === null) {
-      const a = window.document.createElement('a');
-      a.classList.add('top-right');
-      a.classList.add('quarto-color-scheme-toggle');
-      a.href = "";
-      a.onclick = function() { try { window.quartoToggleColorScheme(); } catch {} return false; };
+      const toggle = window.document.createElement('button');
+      toggle.type = "button";
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-checked", "false");
+      toggle.classList.add('top-right');
+      toggle.classList.add('quarto-color-scheme-toggle');
+      toggle.setAttribute("aria-label", "Toggle dark mode");
+      toggle.onclick = function() { try { window.quartoToggleColorScheme(); } catch {} return false; };
       const i = window.document.createElement("i");
       i.classList.add('bi');
-      a.appendChild(i);
-      window.document.body.appendChild(a);
+      toggle.appendChild(i);
+      // Put the toggle in a landmark of its own, so that landmark navigation
+      // can reach it.
+      //
+      // The container is always a fresh direct child of body, and the toggle is
+      // never moved into page furniture that the theme or the author controls.
+      // The toggle is positioned against the page, so any ancestor that
+      // establishes a containing block captures it: a positioned element or a
+      // grid for position: absolute, and transform, filter, will-change or
+      // contain for position: fixed. A direct child of body has none of these
+      // to inherit, and the shift when one appears is silent and visual.
+      //
+      // ARIA says a document should have at most one banner, and axe reports a
+      // duplicate whether or not the banners carry distinct labels. So use a
+      // header when the page has no banner yet, and a named region otherwise.
+      //
+      // A header is a banner wherever it sits, unless it is inside sectioning
+      // content, so this cannot just look at the children of body: a custom
+      // page layout wraps the title block header in a plain div. An explicit
+      // role="banner" always counts.
+      const sectioning = 'article, aside, main, nav, section, [role="article"], [role="complementary"], [role="main"], [role="navigation"], [role="region"]';
+      const hasBanner = Array.from(
+        window.document.querySelectorAll('header:not([role]), [role="banner"]')
+      ).some(function(el) {
+        return el.hasAttribute("role") || el.closest(sectioning) === null;
+      });
+      const container = window.document.createElement(hasBanner ? "div" : "header");
+      if (hasBanner) {
+        container.setAttribute("role", "region");
+        container.setAttribute("aria-label", "Toggle dark mode");
+      }
+      container.classList.add('quarto-color-scheme-toggle-container');
+      container.appendChild(toggle);
+      window.document.body.appendChild(container);
     }
     setColorSchemeToggle(hasAlternateSentinel())
     const icon = "";
@@ -1670,7 +1794,8 @@ animate_activity_log(event_log,  event_position_df, entity_col_name="patient")</
           return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
       }
       // Inspect non-navigation links and adorn them if external
-     var links = window.document.querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      window.quartoDecorateExternalLinks = function (root) {
+     var links = (root || window.document).querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
       for (var i=0; i<links.length; i++) {
         const link = links[i];
         if (!isInternal(link.href)) {
@@ -1679,8 +1804,69 @@ animate_activity_log(event_log,  event_position_df, entity_col_name="patient")</
           if (link.dataset.originalHref !== undefined) {
             link.href = link.dataset.originalHref;
           }
+          if (!link.classList.contains('no-external-icon')) {
+          }
         }
       }
+      };
+      window.quartoDecorateExternalLinks(window.document);
+    // Esc closes the popup (WCAG 1.4.13) and focus leaving both trigger and
+    // popup closes it (WCAG 2.4.11); tippy handles neither for interactive popups.
+    const hideOnEscAndFocusOut = {
+      name: 'hideOnEscAndFocusOut',
+      defaultValue: true,
+      fn(instance) {
+        const dismiss = () => {
+          // A show scheduled by the trigger delay would otherwise reopen it
+          instance.clearDelayTimeouts();
+          instance.hide();
+        };
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') {
+            return;
+          }
+          // Keep Esc from also reaching page handlers (e.g. reveal.js overview),
+          // except an open reveal.js slide menu, which Esc should close too.
+          // The menu handles keys only when its keyboard option is on.
+          const menuHandlesEsc = window.Reveal?.getPlugin?.('menu')?.isOpen() &&
+            window.Reveal.getConfig().menu?.keyboard !== false;
+          if (!menuHandlesEsc) {
+            event.stopPropagation();
+          }
+          if (instance.popper.contains(window.document.activeElement)) {
+            // Disabled while refocusing so the focus trigger does not reopen it
+            instance.disable();
+            instance.reference.focus();
+            instance.enable();
+          }
+          dismiss();
+        };
+        const onFocusOut = (event) => {
+          const target = event.relatedTarget;
+          if (target && !instance.reference.contains(target) &&
+              !instance.popper.contains(target)) {
+            dismiss();
+          }
+        };
+        // On the trigger too: a click trigger (code-annotations: select) has no
+        // blur handling. Attached for the instance's lifetime so leaving the
+        // trigger also cancels a show still pending on the trigger delay.
+        instance.reference.addEventListener('focusout', onFocusOut);
+        return {
+          onShow() {
+            window.document.addEventListener('keydown', onKeyDown, true);
+            instance.popper.addEventListener('focusout', onFocusOut);
+          },
+          onHide() {
+            window.document.removeEventListener('keydown', onKeyDown, true);
+            instance.popper.removeEventListener('focusout', onFocusOut);
+          },
+          onDestroy() {
+            instance.reference.removeEventListener('focusout', onFocusOut);
+          },
+        };
+      },
+    };
     function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
       const config = {
         allowHTML: true,
@@ -1694,6 +1880,7 @@ animate_activity_log(event_log,  event_position_df, entity_col_name="patient")</
         interactiveBorder: 10,
         theme: 'quarto',
         placement: 'bottom-start',
+        plugins: [hideOnEscAndFocusOut],
       };
       if (contentFn) {
         config.content = contentFn;
@@ -1856,44 +2043,54 @@ animate_activity_log(event_log,  event_position_df, entity_col_name="patient")</
           const lineIds = lines.map((line) => {
             return targetCell + "-" + line;
           })
-          let top = null;
-          let height = null;
-          let parent = null;
+          // Each band is positioned against its own containing block, which is
+          // not the offsetParent of the lines, so place it from client rects.
+          const placeBand = (band, firstEl, lastEl, codeBlock) => {
+            const container = band.offsetParent;
+            if (container === null) {
+              return;
+            }
+            const containerRect = container.getBoundingClientRect();
+            // Reveal.js scales slides with a transform, so convert client
+            // pixels back to the CSS pixels of the container.
+            const scale = containerRect.height / container.offsetHeight || 1;
+            const firstRect = firstEl.getBoundingClientRect();
+            const lastRect = lastEl.getBoundingClientRect();
+            const top = (firstRect.top - containerRect.top) / scale - container.clientTop + container.scrollTop;
+            const height = (lastRect.bottom - firstRect.top) / scale;
+            band.style.top = top - 2 + "px";
+            band.style.height = height + 4 + "px";
+            if (codeBlock) {
+              // Without the copy button wrapper, the containing block is wider
+              // than the code block, so span the code block explicitly.
+              const blockRect = codeBlock.getBoundingClientRect();
+              band.style.left = (blockRect.left - containerRect.left) / scale - container.clientLeft + container.scrollLeft + "px";
+              band.style.width = blockRect.width / scale + "px";
+            }
+          };
           if (lineIds.length > 0) {
-              //compute the position of the single el (top and bottom and make a div)
-              const el = window.document.getElementById(lineIds[0]);
-              top = el.offsetTop;
-              height = el.offsetHeight;
-              parent = el.parentElement.parentElement;
-            if (lineIds.length > 1) {
-              const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
-              const bottom = lastEl.offsetTop + lastEl.offsetHeight;
-              height = bottom - top;
+            const el = window.document.getElementById(lineIds[0]);
+            const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+            const parent = el.parentElement.parentElement;
+            // cook up a div (if necessary) and position it
+            let div = window.document.getElementById("code-annotation-line-highlight");
+            if (div === null) {
+              div = window.document.createElement("div");
+              div.setAttribute("id", "code-annotation-line-highlight");
+              div.style.position = 'absolute';
+              parent.appendChild(div);
             }
-            if (top !== null && height !== null && parent !== null) {
-              // cook up a div (if necessary) and position it 
-              let div = window.document.getElementById("code-annotation-line-highlight");
-              if (div === null) {
-                div = window.document.createElement("div");
-                div.setAttribute("id", "code-annotation-line-highlight");
-                div.style.position = 'absolute';
-                parent.appendChild(div);
-              }
-              div.style.top = top - 2 + "px";
-              div.style.height = height + 4 + "px";
-              div.style.left = 0;
-              let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
-              if (gutterDiv === null) {
-                gutterDiv = window.document.createElement("div");
-                gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
-                gutterDiv.style.position = 'absolute';
-                const codeCell = window.document.getElementById(targetCell);
-                const gutter = codeCell.querySelector('.code-annotation-gutter');
-                gutter.appendChild(gutterDiv);
-              }
-              gutterDiv.style.top = top - 2 + "px";
-              gutterDiv.style.height = height + 4 + "px";
+            placeBand(div, el, lastEl, parent.closest("div.sourceCode") || parent);
+            let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+            if (gutterDiv === null) {
+              gutterDiv = window.document.createElement("div");
+              gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+              gutterDiv.style.position = 'absolute';
+              const codeCell = window.document.getElementById(targetCell);
+              const gutter = codeCell.querySelector('.code-annotation-gutter');
+              gutter.appendChild(gutterDiv);
             }
+            placeBand(gutterDiv, el, lastEl);
             selectedAnnoteEl = annoteEl;
           }
         };
@@ -1991,6 +2188,9 @@ animate_activity_log(event_log,  event_position_df, entity_col_name="patient")</
       }
     }
   });
+  </script>
+  <script type="application/javascript">
+  window.quartoScrollableRegionsLabels = {"code":"Scrollable code","output":"Scrollable output"};
   </script>
 </div> <!-- /content -->
 <footer class="footer">
