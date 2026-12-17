@@ -104,7 +104,10 @@ def test_hover_columns_match_on_every_positioned_frame(name, shape):
     if positioned is None:
         pytest.skip("this case is meant to fail before a frame exists")
     if shape is not None:
-        positioned = corpus.FRAME_TRANSFORMS[shape](positioned.copy())
+        try:
+            positioned = corpus.FRAME_TRANSFORMS[shape](positioned.copy())
+        except KeyError:
+            pytest.skip("this frame has no column for the shape to change")
 
     _assert_same_hover_columns(_prepared(positioned))
 
@@ -121,6 +124,41 @@ def test_hover_columns_match_on_random_logs(seed):
         pytest.skip("this random log fails before the hover code is reached")
 
     _assert_same_hover_columns(_prepared(positioned))
+
+
+@pytest.mark.parametrize("name", POSITIONED_NAMES)
+def test_the_vectorised_hover_route_handles_every_frame_the_pipeline_makes(
+    name, monkeypatch
+):
+    """The vectorised helper hands a frame it cannot process to the legacy one, so
+    agreement alone would also hold if it quietly did that for everything."""
+    positioned = _positioned(name)
+    if positioned is None or positioned.empty:
+        pytest.skip("no frame, or one that is handed to the legacy code on purpose")
+    handed_over = []
+    real = animation._add_hover_columns_legacy
+
+    def spy(*args, **kwargs):
+        handed_over.append(True)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(animation, "_add_hover_columns_legacy", spy)
+
+    _add_hover_columns_vectorised(_prepared(positioned), **COLUMNS)
+
+    assert handed_over == []
+
+
+def test_a_frame_without_rank_or_queue_rows_still_works_by_default():
+    """Hand-built frames: the per-row code reads `rank` only on a queue row, so a
+    frame with neither worked in 2.1.0 and must still."""
+    frame = _overflow_frame()
+    frame = corpus.FRAME_TRANSFORMS["without_rank_or_queue_rows"](frame)
+
+    for helper in (_add_hover_columns_legacy, _add_hover_columns_vectorised):
+        out = frame.copy()
+        helper(out, **COLUMNS)
+        assert (out["queue_position"] == "").all()
 
 
 def _overflow_frame() -> pd.DataFrame:
@@ -219,6 +257,34 @@ def test_labels_match_for_every_format(name, fmt, shape):
     )
 
 
+@pytest.mark.parametrize(
+    "series",
+    [
+        pd.Series(
+            [
+                pd.Timestamp("2025-01-01 12:00", tz="UTC"),
+                pd.Timestamp("2025-01-01 12:00", tz="Asia/Tokyo").tz_convert("UTC"),
+                pd.Timestamp("2025-01-01 03:00", tz="UTC").tz_convert("Asia/Tokyo"),
+            ],
+            dtype=object,
+        ),
+        pd.Series([1, 1.0, True, 2], dtype=object),
+        pd.Series(pd.to_datetime(["2025-01-01", "2025-01-02"])).astype("category"),
+        pd.Series(pd.to_datetime(["2025-01-01", "2025-01-01"])).dt.tz_localize("UTC"),
+    ],
+    ids=["mixed-zone-objects", "equal-numbers-object", "categorical", "tz-aware"],
+)
+@pytest.mark.parametrize("formatter", [str, lambda value: value], ids=["str", "same"])
+def test_labels_match_for_series_the_pipeline_never_produces(series, formatter):
+    """Only a datetime column is mapped through its distinct values; anything else
+    goes to `apply`, so these must be identical, not merely close."""
+    assert_series_equal(
+        _format_each(series, formatter, "legacy"),
+        _format_each(series, formatter, "vectorised"),
+        check_exact=True,
+    )
+
+
 def test_labels_keep_the_series_name_and_index():
     times = _timestamps("stable__default::plain").rename("snapshot_time")
     times.index = [f"row{i}" for i in range(len(times))]
@@ -301,6 +367,7 @@ ROW_CASE_PREFIXES = (
     "backend_go",
     "empty_frame",
     "shuffled_",
+    "no_rank",
     "nan_events",
     "string_ids",
     "late_start",

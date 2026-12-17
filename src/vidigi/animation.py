@@ -416,11 +416,19 @@ def _format_each(series: pd.Series, formatter: Callable, row_engine: str) -> pd.
 
     The ``"legacy"`` engine calls it once per row. The ``"vectorised"`` engine calls
     it once per distinct value, in order of first appearance, and maps the results
-    back - the same strings, since the formatter depends only on the value.
+    back - the same strings, since the formatter depends only on the value. (Only
+    for a datetime column; any other series is handled like ``"legacy"``.)
     """
     # `apply` on an empty series returns it as it is (dtype and all), so leave that
     # case to `apply`; there is nothing to speed up.
-    if row_engine == "legacy" or series.empty:
+    # Mapping through the value assumes timestamps that are equal when they print
+    # alike, which holds for a datetime column but not, say, for an object column of
+    # mixed time zones; anything else is left to `apply`.
+    if (
+        row_engine == "legacy"
+        or series.empty
+        or not pd.api.types.is_datetime64_any_dtype(series)
+    ):
         return series.apply(formatter)
     distinct = series.drop_duplicates()
     labels = dict(zip(distinct, [formatter(value) for value in distinct]))
@@ -497,36 +505,60 @@ def _add_hover_columns_vectorised(
         )
         return
 
+    # Build every column before touching `df`, and leave anything this route can't
+    # handle to the row-by-row code: a frame the per-row code copes with (it reads
+    # `rank` and the event type only on the rows that need them) or fails on with
+    # its own error. Frames from `reshape_for_animations` never take this branch.
+    try:
+        columns = _hover_columns_from_lists(
+            df, entity_col_name, time_col_name, event_type_col_name
+        )
+    except Exception:
+        _add_hover_columns_legacy(
+            df, entity_col_name, time_col_name, event_type_col_name
+        )
+        return
+    for name, values in columns.items():
+        df[name] = pd.Series(values, index=df.index)
+
+
+def _hover_columns_from_lists(
+    df: pd.DataFrame,
+    entity_col_name: str,
+    time_col_name: str,
+    event_type_col_name: str,
+) -> dict:
+    """The hover columns as lists of values, in the order they are assigned."""
     ranks = df["rank"].tolist()
     is_queue = (df[event_type_col_name] == "queue").tolist()
 
     def queue_text(rank, queue):
         return f"<br>Queue Position: {rank:.0f}" if queue else ""
 
-    if "additional" in df:
-        overflow = [a > 1.0 for a in df["additional"].tolist()]
-        df["queue_position"] = pd.Series(
-            [
-                "" if over else queue_text(rank, queue)
-                for over, rank, queue in zip(overflow, ranks, is_queue)
-            ],
-            index=df.index,
-        )
-        for column, source in (
-            ("entity_display_hover", entity_col_name),
-            ("time_hover", time_col_name),
-            ("time_in_event", "time_in_event"),
-        ):
-            values = df[source].tolist()
-            df[column] = pd.Series(
-                ["N/A" if over else value for over, value in zip(overflow, values)],
-                index=df.index,
-            )
-    else:
-        df["queue_position"] = pd.Series(
-            [queue_text(rank, queue) for rank, queue in zip(ranks, is_queue)],
-            index=df.index,
-        )
+    if "additional" not in df:
+        return {
+            "queue_position": [
+                queue_text(rank, queue) for rank, queue in zip(ranks, is_queue)
+            ]
+        }
+
+    overflow = [a > 1.0 for a in df["additional"].tolist()]
+    columns = {
+        "queue_position": [
+            "" if over else queue_text(rank, queue)
+            for over, rank, queue in zip(overflow, ranks, is_queue)
+        ]
+    }
+    for column, source in (
+        ("entity_display_hover", entity_col_name),
+        ("time_hover", time_col_name),
+        ("time_in_event", "time_in_event"),
+    ):
+        values = df[source].tolist()
+        columns[column] = [
+            "N/A" if over else value for over, value in zip(overflow, values)
+        ]
+    return columns
 
 
 @_enforce_int_params(["plotly_height"])

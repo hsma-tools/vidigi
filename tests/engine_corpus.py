@@ -936,10 +936,27 @@ def _shuffled_duplicated_index(df, seed=41):
     return out
 
 
+def _without_rank_or_queue_rows(df):
+    """A hand-built frame: no ``rank`` column and nobody queuing. The per-row hover
+    code only reads ``rank`` on a queue row, so this frame works there."""
+    return df.drop(columns=["rank"])[df["event_type"] != "queue"]
+
+
+def _additional_as_string(df):
+    return df.assign(additional=df["additional"].astype("string"))
+
+
+def _duplicated_rank_column(df):
+    return pd.concat([df, df[["rank"]]], axis=1)
+
+
 FRAME_TRANSFORMS = {
     "empty": _empty_frame,
     "empty_without_additional": _empty_frame_without_additional,
     "shuffled_duplicated_index": _shuffled_duplicated_index,
+    "without_rank_or_queue_rows": _without_rank_or_queue_rows,
+    "additional_as_string": _additional_as_string,
+    "duplicated_rank_column": _duplicated_rank_column,
 }
 
 
@@ -1195,6 +1212,17 @@ def _build_figure_cases() -> list[FigureCase]:
         time_display_units="day_clock",
         start_date=START_DATE,
     )
+    # Hand-built frames that a pipeline frame never looks like.
+    add("no_rank_no_queue_rows", overflow, transform="without_rank_or_queue_rows")
+    add(
+        "no_rank_no_queue_rows_no_overflow",
+        a,
+        transform="without_rank_or_queue_rows",
+    )
+    # These two fail, with opaque messages, in 2.1.0 and in either row engine; the
+    # engines must fail the same way. Pinned existing behaviour, not a verified ideal.
+    add("err_additional_as_string", overflow, transform="additional_as_string")
+    add("err_duplicated_rank_column", overflow, transform="duplicated_rank_column")
     add(
         "shuffled_duplicated_index_no_overflow",
         a,
