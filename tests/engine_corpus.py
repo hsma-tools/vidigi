@@ -912,10 +912,35 @@ class FigureCase:
     min_plotly: str | None = None
     needs_streamlit: bool = False
     px_template: str | None = None
+    # A key of FRAME_TRANSFORMS: reshapes the positioned frame before it is drawn.
+    transform: str | None = None
 
     @property
     def expect(self) -> str:
         return _expected_kind(self.name)
+
+
+def _empty_frame(df):
+    return df.iloc[0:0]
+
+
+def _empty_frame_without_additional(df):
+    return df.iloc[0:0].drop(columns=["additional"], errors="ignore")
+
+
+def _shuffled_duplicated_index(df, seed=41):
+    """Rows in a different order under an index that repeats labels, so any step
+    that lines a result up by position rather than by label shows up."""
+    out = df.sample(frac=1, random_state=seed)
+    out.index = np.arange(len(out)) % 7
+    return out
+
+
+FRAME_TRANSFORMS = {
+    "empty": _empty_frame,
+    "empty_without_additional": _empty_frame_without_additional,
+    "shuffled_duplicated_index": _shuffled_duplicated_index,
+}
 
 
 def _build_figure_cases() -> list[FigureCase]:
@@ -929,6 +954,7 @@ def _build_figure_cases() -> list[FigureCase]:
         min_plotly=None,
         needs_streamlit=False,
         px_template=None,
+        transform=None,
         **kwargs,
     ):
         cases.append(
@@ -941,6 +967,7 @@ def _build_figure_cases() -> list[FigureCase]:
                 min_plotly,
                 needs_streamlit,
                 px_template,
+                transform,
             )
         )
 
@@ -1117,6 +1144,64 @@ def _build_figure_cases() -> list[FigureCase]:
     ):
         add(f"time_{units}", a, time_display_units=units, start_date=START_DATE)
     add("time_day_clock_no_start_date", a, time_display_units="day_clock")
+
+    # Overflow rows repeat one snapshot label many times and carry the "N/A" hover
+    # columns, so these run the time-label and hover code on its busiest input.
+    for units in ("day_clock", "dhm", "d"):
+        add(
+            f"time_{units}_overflow",
+            overflow,
+            time_display_units=units,
+            start_date=START_DATE,
+        )
+    add(
+        "time_day_clock_hover_off",
+        a,
+        hover_text_entity=None,
+        time_display_units="day_clock",
+        start_date=START_DATE,
+    )
+    add(
+        "time_day_clock_gauges",
+        gauges,
+        time_display_units="day_clock",
+        start_date=START_DATE,
+    )
+
+    # Frames with nothing to show, and with an index that is out of order and
+    # repeats - the shapes a per-row implementation could mishandle.
+    for suffix, units in (("", None), ("_dhm", "dhm"), ("_day_clock", "day_clock")):
+        extra = (
+            {}
+            if units is None
+            else {"time_display_units": units, "start_date": START_DATE}
+        )
+        add(f"empty_frame{suffix}", overflow, transform="empty", **extra)
+        add(
+            f"empty_frame_no_additional{suffix}",
+            a,
+            transform="empty_without_additional",
+            **extra,
+        )
+    add(
+        "shuffled_duplicated_index",
+        overflow,
+        transform="shuffled_duplicated_index",
+    )
+    add(
+        "shuffled_duplicated_index_day_clock",
+        overflow,
+        transform="shuffled_duplicated_index",
+        time_display_units="day_clock",
+        start_date=START_DATE,
+    )
+    add(
+        "shuffled_duplicated_index_no_overflow",
+        a,
+        transform="shuffled_duplicated_index",
+        time_display_units="dhm",
+        start_date=START_DATE,
+    )
     add(
         "time_dhm_with_start_time",
         a,
@@ -1306,10 +1391,13 @@ def run_figure(
     kwargs = {**case.kwargs, **(engine_kwargs or {})}
     if case.scenario:
         kwargs["scenario"] = SCENARIO
+    frame = positioned.copy()
+    if case.transform is not None:
+        frame = FRAME_TRANSFORMS[case.transform](frame)
     with plotly_template(case.template, case.px_template):
         outcome = call(
             generate_animation,
-            positioned.copy(),
+            frame,
             positions(positioned_case.positions),
             **kwargs,
         )

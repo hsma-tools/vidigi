@@ -88,6 +88,17 @@ ENGINES = {
         "figure": {},
         "end_to_end": {"reshape_engine": "numpy"},
     },
+    # Only the row switch (hover text and time labels).
+    "rows_legacy": {
+        "reshape": {},
+        "figure": {"row_engine": "legacy"},
+        "end_to_end": {"row_engine": "legacy"},
+    },
+    "rows_vectorised": {
+        "reshape": {},
+        "figure": {"row_engine": "vectorised"},
+        "end_to_end": {"row_engine": "vectorised"},
+    },
     "new": {
         "reshape": {"engine": "numpy"},
         "figure": {"figure_engine": "go_figure", "row_engine": "vectorised"},

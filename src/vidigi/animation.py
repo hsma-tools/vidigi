@@ -5,7 +5,7 @@ import time
 import warnings
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Literal, TypeAlias
+from typing import Literal, TypeAlias, get_args
 
 import numpy as np
 import pandas as pd
@@ -52,6 +52,11 @@ AnimationBackend: TypeAlias = Literal[
     "plotly graph objects",
     "plotly go",
 ]
+
+# How the per-row hover text and time labels are built. "vectorised" (the default)
+# computes the same values without a Python call per row; "legacy" is the original
+# per-row implementation, kept so the two can be compared.
+RowEngine: TypeAlias = Literal["vectorised", "legacy"]
 
 # The real-world duration of one simulation time unit, used to turn snapshot times
 # into datetimes. Each is also accepted in the singular.
@@ -395,6 +400,135 @@ def _warn_on_missing_scenario_resources(resource_attr_map: dict) -> None:
     )
 
 
+def _validate_row_engine(row_engine) -> str:
+    """Return ``row_engine`` lower-cased, or raise naming the valid options."""
+    if not isinstance(row_engine, str) or row_engine.lower() not in get_args(RowEngine):
+        raise ValueError(
+            f"Invalid row_engine passed: '{row_engine}'. Options are: 'vectorised' "
+            f"(the default) or 'legacy' (the original, slower implementation). "
+            f"Matching is case-insensitive."
+        )
+    return row_engine.lower()
+
+
+def _format_each(series: pd.Series, formatter: Callable, row_engine: str) -> pd.Series:
+    """Apply ``formatter`` to each value of ``series`` (a column of timestamps).
+
+    The ``"legacy"`` engine calls it once per row. The ``"vectorised"`` engine calls
+    it once per distinct value, in order of first appearance, and maps the results
+    back - the same strings, since the formatter depends only on the value.
+    """
+    # `apply` on an empty series returns it as it is (dtype and all), so leave that
+    # case to `apply`; there is nothing to speed up.
+    if row_engine == "legacy" or series.empty:
+        return series.apply(formatter)
+    distinct = series.drop_duplicates()
+    labels = dict(zip(distinct, [formatter(value) for value in distinct]))
+    return pd.Series(
+        [labels[value] for value in series.tolist()],
+        index=series.index,
+        name=series.name,
+    )
+
+
+def _add_hover_columns_legacy(
+    df: pd.DataFrame,
+    entity_col_name: str,
+    time_col_name: str,
+    event_type_col_name: str,
+) -> None:
+    """Add the default hover columns to ``df`` in place, one row at a time."""
+    if "additional" in df:
+        df["queue_position"] = df.apply(
+            lambda x: (
+                ""
+                if x["additional"] > 1.0
+                else (
+                    f"<br>Queue Position: {x['rank']:.0f}"
+                    if x[event_type_col_name] == "queue"
+                    else ""
+                )
+            ),
+            axis=1,
+        )
+    else:
+        df["queue_position"] = df.apply(
+            lambda x: (
+                f"<br>Queue Position: {x['rank']:.0f}"
+                if x[event_type_col_name] == "queue"
+                else ""
+            ),
+            axis=1,
+        )
+
+    if "additional" in df:
+        df["entity_display_hover"] = df.apply(
+            lambda x: "N/A" if x["additional"] > 1.0 else x[entity_col_name],
+            axis=1,
+        )
+
+        df["time_hover"] = df.apply(
+            lambda x: "N/A" if x["additional"] > 1.0 else x[time_col_name],
+            axis=1,
+        )
+
+        df["time_in_event"] = df.apply(
+            lambda x: "N/A" if x["additional"] > 1.0 else x["time_in_event"],
+            axis=1,
+        )
+
+
+def _add_hover_columns_vectorised(
+    df: pd.DataFrame,
+    entity_col_name: str,
+    time_col_name: str,
+    event_type_col_name: str,
+) -> None:
+    """The same columns as `_add_hover_columns_legacy`, without a row object per row.
+
+    Each value is computed by the same expression on the same Python value, and each
+    column is built from a list - the route `apply` takes - so dtypes match too.
+    """
+    # `apply(axis=1)` on a frame with no rows returns before calling anything and
+    # gives different dtypes from the list route; there is nothing to speed up.
+    if df.empty:
+        _add_hover_columns_legacy(
+            df, entity_col_name, time_col_name, event_type_col_name
+        )
+        return
+
+    ranks = df["rank"].tolist()
+    is_queue = (df[event_type_col_name] == "queue").tolist()
+
+    def queue_text(rank, queue):
+        return f"<br>Queue Position: {rank:.0f}" if queue else ""
+
+    if "additional" in df:
+        overflow = [a > 1.0 for a in df["additional"].tolist()]
+        df["queue_position"] = pd.Series(
+            [
+                "" if over else queue_text(rank, queue)
+                for over, rank, queue in zip(overflow, ranks, is_queue)
+            ],
+            index=df.index,
+        )
+        for column, source in (
+            ("entity_display_hover", entity_col_name),
+            ("time_hover", time_col_name),
+            ("time_in_event", "time_in_event"),
+        ):
+            values = df[source].tolist()
+            df[column] = pd.Series(
+                ["N/A" if over else value for over, value in zip(overflow, values)],
+                index=df.index,
+            )
+    else:
+        df["queue_position"] = pd.Series(
+            [queue_text(rank, queue) for rank, queue in zip(ranks, is_queue)],
+            index=df.index,
+        )
+
+
 @_enforce_int_params(["plotly_height"])
 def generate_animation(
     full_entity_df_plus_pos: pd.DataFrame,
@@ -453,6 +587,7 @@ def generate_animation(
     paper_bgcolor: str | None = None,
     backend: AnimationBackend = "express",
     run_col_name: str | None = "auto",
+    row_engine: RowEngine = "vectorised",
 ) -> go.Figure:
     """
     Generate an animated visualization of patient flow through a system.
@@ -759,6 +894,13 @@ def generate_animation(
         (case-insensitively) one of 'run', 'run_number', 'replication', 'rep' or
         'run_id'. Pass an explicit column name to override the search, or `None`
         to disable the check.
+    row_engine : {"vectorised", "legacy"}, optional
+        How the hover text and the time labels are built. ``"vectorised"``
+        (the default) computes them without a Python call for every row, which is
+        much faster on long animations - most of all with
+        ``time_display_units="day_clock"``. ``"legacy"`` is the original
+        row-by-row implementation. Both give identical figures; the option exists
+        so the two can be compared. Matching is case-insensitive.
 
     Returns
     -------
@@ -783,6 +925,9 @@ def generate_animation(
     - The `snapshot_time` column is transformed to datetime strings, and a
       `snapshot_time_display` column is created for visual display.
     """
+    # Validate the engine before doing any work.
+    row_engine = _validate_row_engine(row_engine)
+
     # The run column survives both earlier pipeline stages, so a multi-replication
     # frame that reached this far is still caught rather than animated as a blend.
     _check_single_run(
@@ -904,15 +1049,15 @@ def generate_animation(
                 if time_display_units.endswith("ampm")
                 else "%d %B %Y\n%H:%M:%S"
             )
-            full_entity_df_plus_pos_copy["snapshot_time_display"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, fmt)
-                )
+            full_entity_df_plus_pos_copy["snapshot_time_display"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, fmt),
+                row_engine,
             )
-            full_entity_df_plus_pos_copy["snapshot_time"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, fmt)
-                )
+            full_entity_df_plus_pos_copy["snapshot_time"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, fmt),
+                row_engine,
             )
 
         elif time_display_units in ("dhm", "dhm_ampm"):
@@ -921,15 +1066,15 @@ def generate_animation(
                 if time_display_units.endswith("ampm")
                 else "%d %B %Y\n%H:%M"
             )
-            full_entity_df_plus_pos_copy["snapshot_time_display"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, fmt)
-                )
+            full_entity_df_plus_pos_copy["snapshot_time_display"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, fmt),
+                row_engine,
             )
-            full_entity_df_plus_pos_copy["snapshot_time"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, fmt)
-                )
+            full_entity_df_plus_pos_copy["snapshot_time"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, fmt),
+                row_engine,
             )
 
         elif time_display_units in ("dh", "dh_ampm"):
@@ -938,51 +1083,51 @@ def generate_animation(
                 if time_display_units.endswith("ampm")
                 else "%d %B %Y\n%H"
             )
-            full_entity_df_plus_pos_copy["snapshot_time_display"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, fmt)
-                )
+            full_entity_df_plus_pos_copy["snapshot_time_display"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, fmt),
+                row_engine,
             )
-            full_entity_df_plus_pos_copy["snapshot_time"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, fmt)
-                )
+            full_entity_df_plus_pos_copy["snapshot_time"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, fmt),
+                row_engine,
             )
 
         elif time_display_units in ("d"):
-            full_entity_df_plus_pos_copy["snapshot_time_display"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, "%A %d %B %Y")
-                )
+            full_entity_df_plus_pos_copy["snapshot_time_display"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, "%A %d %B %Y"),
+                row_engine,
             )
-            full_entity_df_plus_pos_copy["snapshot_time"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, "%Y-%m-%d")
-                )
+            full_entity_df_plus_pos_copy["snapshot_time"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, "%Y-%m-%d"),
+                row_engine,
             )
 
         elif time_display_units in ("m"):
-            full_entity_df_plus_pos_copy["snapshot_time_display"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, "%B %Y")
-                )
+            full_entity_df_plus_pos_copy["snapshot_time_display"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, "%B %Y"),
+                row_engine,
             )
-            full_entity_df_plus_pos_copy["snapshot_time"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, "%B %Y")
-                )
+            full_entity_df_plus_pos_copy["snapshot_time"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, "%B %Y"),
+                row_engine,
             )
 
         elif time_display_units in ("y"):
-            full_entity_df_plus_pos_copy["snapshot_time_display"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, "%Y")
-                )
+            full_entity_df_plus_pos_copy["snapshot_time_display"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, "%Y"),
+                row_engine,
             )
-            full_entity_df_plus_pos_copy["snapshot_time"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: dt.datetime.strftime(x, "%Y")
-                )
+            full_entity_df_plus_pos_copy["snapshot_time"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: dt.datetime.strftime(x, "%Y"),
+                row_engine,
             )
         elif time_display_units in (
             "day_clock",
@@ -992,37 +1137,50 @@ def generate_animation(
         ):
             use_ampm = time_display_units.endswith("_ampm")
 
+            # The legacy engine looks the first day up again for every row (which
+            # is quadratic in the number of rows); the vectorised one once.
+            # An empty frame never calls the formatter, and `NaT` can't be normalised.
+            first_day = (
+                None
+                if full_entity_df_plus_pos_copy.empty
+                else full_entity_df_plus_pos_copy["snapshot_time"].min().normalize()
+            )
+
             def format_day_clock(t):
                 # delta = t - pd.Timestamp(t.date())
                 sim_day = (
                     t.normalize()
-                    - full_entity_df_plus_pos_copy["snapshot_time"].min().normalize()
+                    - (
+                        full_entity_df_plus_pos_copy["snapshot_time"].min().normalize()
+                        if row_engine == "legacy"
+                        else first_day
+                    )
                 ).days + 1
                 time_fmt = "%I:%M %p" if use_ampm else "%H:%M"
                 return f"Simulation Day {sim_day}\n{t.strftime(time_fmt)}"
 
-            full_entity_df_plus_pos_copy["snapshot_time_display"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: format_day_clock(pd.to_datetime(x))
-                )
+            full_entity_df_plus_pos_copy["snapshot_time_display"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: format_day_clock(pd.to_datetime(x)),
+                row_engine,
             )
-            full_entity_df_plus_pos_copy["snapshot_time"] = (
-                full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                    lambda x: format_day_clock(pd.to_datetime(x))
-                )
+            full_entity_df_plus_pos_copy["snapshot_time"] = _format_each(
+                full_entity_df_plus_pos_copy["snapshot_time"],
+                lambda x: format_day_clock(pd.to_datetime(x)),
+                row_engine,
             )
         else:
             _validate_strftime_format(time_display_units)
             try:
-                full_entity_df_plus_pos_copy["snapshot_time_display"] = (
-                    full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                        lambda x: dt.datetime.strftime(x, time_display_units)
-                    )
+                full_entity_df_plus_pos_copy["snapshot_time_display"] = _format_each(
+                    full_entity_df_plus_pos_copy["snapshot_time"],
+                    lambda x: dt.datetime.strftime(x, time_display_units),
+                    row_engine,
                 )
-                full_entity_df_plus_pos_copy["snapshot_time"] = (
-                    full_entity_df_plus_pos_copy["snapshot_time"].apply(
-                        lambda x: dt.datetime.strftime(x, time_display_units)
-                    )
+                full_entity_df_plus_pos_copy["snapshot_time"] = _format_each(
+                    full_entity_df_plus_pos_copy["snapshot_time"],
+                    lambda x: dt.datetime.strftime(x, time_display_units),
+                    row_engine,
                 )
             except Exception as exc:
                 raise ValueError(
@@ -1082,55 +1240,18 @@ def generate_animation(
             - full_entity_df_plus_pos_copy["event_start"]
         )
 
-        if "additional" in full_entity_df_plus_pos_copy:
-            full_entity_df_plus_pos_copy["queue_position"] = (
-                full_entity_df_plus_pos_copy.apply(
-                    lambda x: (
-                        ""
-                        if x["additional"] > 1.0
-                        else (
-                            f"<br>Queue Position: {x['rank']:.0f}"
-                            if x[event_type_col_name] == "queue"
-                            else ""
-                        )
-                    ),
-                    axis=1,
-                )
-            )
-        else:
-            full_entity_df_plus_pos_copy["queue_position"] = (
-                full_entity_df_plus_pos_copy.apply(
-                    lambda x: (
-                        f"<br>Queue Position: {x['rank']:.0f}"
-                        if x[event_type_col_name] == "queue"
-                        else ""
-                    ),
-                    axis=1,
-                )
-            )
+        (
+            _add_hover_columns_legacy
+            if row_engine == "legacy"
+            else _add_hover_columns_vectorised
+        )(
+            full_entity_df_plus_pos_copy,
+            entity_col_name,
+            time_col_name,
+            event_type_col_name,
+        )
 
         if "additional" in full_entity_df_plus_pos_copy:
-            full_entity_df_plus_pos_copy["entity_display_hover"] = (
-                full_entity_df_plus_pos_copy.apply(
-                    lambda x: "N/A" if x["additional"] > 1.0 else x[entity_col_name],
-                    axis=1,
-                )
-            )
-
-            full_entity_df_plus_pos_copy["time_hover"] = (
-                full_entity_df_plus_pos_copy.apply(
-                    lambda x: "N/A" if x["additional"] > 1.0 else x[time_col_name],
-                    axis=1,
-                )
-            )
-
-            full_entity_df_plus_pos_copy["time_in_event"] = (
-                full_entity_df_plus_pos_copy.apply(
-                    lambda x: "N/A" if x["additional"] > 1.0 else x["time_in_event"],
-                    axis=1,
-                )
-            )
-
             hovers = [
                 "entity_display_hover",
                 "time_hover",
@@ -2168,6 +2289,7 @@ def animate_activity_log(
     warm_up: int = 0,
     snapshot_alignment: SnapshotAlignment = "warm_up",
     reshape_engine: ReshapeEngine = "numpy",
+    row_engine: RowEngine = "vectorised",
 ) -> go.Figure:
     """
     Generate an animated visualization of patient flow through a system.
@@ -2553,6 +2675,11 @@ def animate_activity_log(
         How `reshape_for_animations` builds the snapshots (its `engine`
         argument). Both give identical output; "numpy" (default) is much faster,
         and "pandas" is the original implementation.
+    row_engine : {"vectorised", "legacy"}, optional
+        How `generate_animation` builds the hover text and time labels (its
+        `row_engine` argument). Both give identical output; "vectorised"
+        (default) is faster, and "legacy" is the original row-by-row
+        implementation.
 
     Returns
     -------
@@ -2578,6 +2705,10 @@ def animate_activity_log(
     # picks one replication out of a TrialLogger. Passed on to reshape_for_animations
     # as a plain DataFrame, so it does not re-run this coercion.
     event_log = _coerce_event_log(event_log, run_number=run_number)
+
+    # Checked here rather than left to `generate_animation`, which runs only after
+    # the (slow) reshape.
+    row_engine = _validate_row_engine(row_engine)
 
     # Check here as well as in reshape_for_animations, deliberately. This is the entry
     # point most users call, so the error should name this function's own arguments
@@ -2716,6 +2847,7 @@ def animate_activity_log(
         hover_text_entity=hover_text_entity,
         custom_hover_data=custom_hover_data,
         run_col_name=run_col_name,
+        row_engine=row_engine,
     )
 
     if debug_mode:

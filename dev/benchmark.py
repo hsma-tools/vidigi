@@ -1,6 +1,6 @@
 """Time the stages of the animation pipeline on larger-than-test logs.
 
-    VIRTUAL_ENV= uv run python dev/benchmark.py [reshape]
+    VIRTUAL_ENV= uv run python dev/benchmark.py [reshape|rows]
 
 Reuses the SimPy clinic from the engine corpus. Numbers go in PR descriptions; this
 is not part of the test suite, and timings depend on the machine.
@@ -18,7 +18,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from tests import engine_corpus as corpus
-from vidigi.prep import reshape_for_animations
+from vidigi.animation import generate_animation
+from vidigi.prep import generate_animation_df, reshape_for_animations
 
 # (name, clinic arguments, reshape arguments)
 MODELS = [
@@ -78,9 +79,58 @@ def bench_reshape(repeats):
         bench_one(name, clinic, kwargs, repeats)
 
 
+def time_engines(positioned, positions, extra, repeats):
+    """Best time of `generate_animation` under each row engine, alternating them so
+    that drift on the machine (this takes seconds, and Plotly Express dominates it)
+    hits both equally."""
+    timings = {"legacy": [], "vectorised": []}
+    for _ in range(repeats):
+        for engine, seconds in timings.items():
+            started = time.perf_counter()
+            generate_animation(
+                positioned.copy(),
+                positions,
+                scenario=corpus.SCENARIO,
+                row_engine=engine,
+                **extra,
+            )
+            seconds.append(time.perf_counter() - started)
+    return min(timings["legacy"]), min(timings["vectorised"])
+
+
+def bench_rows(repeats):
+    """`generate_animation` under each row engine, by how times are displayed.
+
+    Most of its time is Plotly Express, which the row engine doesn't touch, so a
+    saving of a second or two is easily lost in run-to-run noise: use more
+    ``--repeats`` than the default for a trustworthy figure.
+    """
+    print(f"{'generate_animation':<36}{'legacy':>10}{'vectorised':>12}{'saved':>9}")
+    positions = corpus.positions("clinic")
+    for name, clinic, kwargs in MODELS:
+        log = corpus.clinic_log(**clinic)
+        positioned = generate_animation_df(
+            reshape_for_animations(log, **kwargs), positions
+        )
+        for display in (None, "dhm", "day_clock"):
+            extra = (
+                {}
+                if display is None
+                else {"time_display_units": display, "start_date": "2025-01-01"}
+            )
+            legacy_s, vectorised_s = time_engines(positioned, positions, extra, repeats)
+            print(
+                f"{name + ' / ' + str(display):<36}{legacy_s:>9.2f}s"
+                f"{vectorised_s:>11.2f}s{legacy_s - vectorised_s:>8.2f}s"
+                f"   ({len(positioned)} rows)"
+            )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("stage", nargs="?", default="reshape", choices=("reshape",))
+    parser.add_argument(
+        "stage", nargs="?", default="reshape", choices=("reshape", "rows")
+    )
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
-    bench_reshape(args.repeats)
+    {"reshape": bench_reshape, "rows": bench_rows}[args.stage](args.repeats)
