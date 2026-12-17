@@ -581,3 +581,25 @@ def test_auto_logging_matches_manual_logging_get_direct_put_pattern(store_class)
     manual_df = _run_manual_pattern_scenario(store_class, auto_logging=False)
     auto_df = _run_manual_pattern_scenario(store_class, auto_logging=True)
     assert_frame_equal(_sorted_columns(manual_df), _sorted_columns(auto_df))
+
+
+def test_auto_logged_rows_inherit_entity_attributes(store_class):
+    """Priority logged on arrival reaches the store's own auto-logged rows."""
+    env = simpy.Environment()
+    logger = EventLogger(env=env, run_number=1, entity_attributes=["priority"])
+    store = store_class(env, num_resources=1, label="bed", logger=logger)
+
+    def proc(env, store):
+        logger.log_arrival(entity_id="p1", priority=1)
+        with store.request(entity_id="p1") as req:
+            yield req
+            yield env.timeout(1)
+
+    env.process(proc(env, store))
+    env.run()
+
+    assert [(row["event"], row.get("priority")) for row in logger.get_log()] == [
+        ("arrival", 1),
+        ("bed_start", 1),
+        ("bed_end", 1),
+    ]

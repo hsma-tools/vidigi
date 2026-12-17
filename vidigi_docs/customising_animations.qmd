@@ -127,6 +127,8 @@ The figure margin auto-expands to fit long stage labels, so you rarely need
 | `custom_resource_icon` | `None` | Emoji or short string used for every resource icon in place of the default. |
 | `resource_icon` (per event) | `None` | Field on `EventPosition` (or a column on `event_position_df`) overriding `custom_resource_icon` for one event, so resource stages can each have their own icon — a glyph, or an image (a URL, local path, or `data:` URI). See below. |
 | `custom_entity_icon_list` | `None` | List of emoji cycled through for entity icons (`animate_activity_log` only). |
+| `entity_icon_by` | `None` | Name of an event-log column (priority, pathway, …) whose value picks each entity's icon via `entity_icon_map`. Must be passed with it. See below. |
+| `entity_icon_map` | `None` | Maps `entity_icon_by` values to icons, e.g. `{1: "🚨", 2: "⚠️"}`. A missing or unmapped value keeps the entity's normal icon. |
 | `flip_entity_icons` | `False` | Mirror entity icons (and a `custom_resource_icon`) horizontally — useful when an emoji faces the wrong way for a layout, independently of `queue_direction`. Set per event instead with a `flip_icons` column on `event_position_df`. |
 | `entity_icon_font` | `None` | Render entity icons in an icon font instead of emoji — a preset name (`"font-awesome"`, `"bootstrap-icons"`, `"material-symbols"`) or any CSS font-family already on the page. `custom_entity_icon_list` then supplies that font's codepoints instead of emoji. Resource glyphs have their own `resource_icon_font`. |
 | `entity_icon_font_weight` | `None` | Overrides a preset's default weight (Font Awesome ships Solid at 900, Regular at 400). |
@@ -176,6 +178,41 @@ its own page rather than the browser tab the CSS would otherwise reach.
 :::
 
 
+
+### Swapping icons by a column
+
+To make some entities stand out - high-priority patients, say - name a column on
+your event log and say which icon each of its values gets:
+
+```python
+animate_activity_log(
+    event_log, event_position_df,
+    entity_icon_by="priority",
+    entity_icon_map={1: "🚨", 2: "⚠️"},
+)
+```
+
+Anything not in the map keeps the entity's normal icon, so a partial map such as
+`{1: "🚨"}` overrides just the values you care about. The icon follows the value
+on the entity's latest event, so it changes if the value does - which means the
+column has to be present on **every** event of an entity's journey, not only at
+arrival, or the icon reverts to the normal one wherever it is missing. With
+`EventLogger`, the easy way is to log it once and let the logger carry it:
+
+```python
+logger = EventLogger(env=env, run_number=1, entity_attributes=["priority"])
+logger.log_arrival(entity_id=patient.id, priority=1)  # carried onto every later row
+```
+
+Map keys have to equal the column's values: `1` matches `1` and `1.0`, but the
+string `"1"` does not, and a key that matches nothing raises a warning listing the
+values that are actually present. The `+ N more` overflow label is never replaced.
+This works with `entity_icon_font` too - the map's values are then that font's
+codepoints or ligature names.
+
+For logic a lookup can't express, the step-by-step functions still let you edit the
+`icon` column directly - see
+[the priority example](/examples/example_3_simplest_case_priority_resource/ex_3_simplest_case_priority_resource.ipynb).
 
 ### Beyond emoji: icon fonts, per-entity colour, and per-resource icons
 

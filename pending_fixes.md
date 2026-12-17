@@ -267,3 +267,50 @@ existing test in both files is otherwise unchanged, confirming the warning is
 the only new behaviour. `tests/test_plots_metric.py` proves `plot_metric`'s
 `kind="bar"` output matches `plot_metric_bar`'s directly, so the "drop-in
 replacement" claim above is checked, not just asserted.
+
+---
+
+## 8. `VidigiPriorityStore` serves a waiter whose patience expires on the instant of a release
+
+**Where:** `src/vidigi/resources.py` — `VidigiPriorityStore._put_item` and
+`_return_item_raw`, which hand a released unit straight to the waiting get with
+`request.succeed(item)`. `VidigiStore` wraps `simpy.FilterStore`, which schedules the same
+hand-off through the event queue.
+
+**Observed:** one unit, three entities (arrive, patience, hold): `(0, 3, 1)`, `(1, 2, 2)`,
+`(2, 1, 3)`. The third waits from t=2 with patience 1, so it gives up at t=3 - the same
+instant the second releases the unit. Results:
+
+- `simpy.Resource`, `simpy.PriorityResource` and `VidigiStore`: the third entity **reneges at t=3**
+- `VidigiPriorityStore`: the third entity is **served at t=3** and holds the unit until t=6
+
+**Wider measurement (integer times, reneging, 3 units, 20 seeds of 400 arrivals, all equal
+priority):** `VidigiStore` and `VidigiPriorityStore` produced identical outcome logs in 0 of
+20, and `VidigiPriorityStore` matched `simpy.PriorityResource` in 0 of 20 (`VidigiStore`
+matched `simpy.Resource` in 3 of 20, so it is not an exact match either). With no reneging
+the two stores were identical in 2,000 of 2,000 random small scenarios, so this is about
+ties between a release and a timeout, not about queueing in general. Continuous times never
+tie, so models using them are unaffected.
+
+**Why it is ambiguous:** serving the waiter is defensible - the unit really was free before
+the entity left, and "immediate handoff" is the documented purpose of the class. Letting it
+renege is defensible too, and is what simpy does, which is what the equivalence tests
+(`tests/test_against_core_simpy.py`) are meant to guarantee. Neither is verified against a
+requirement. Those tests pass for `VidigiPriorityStore` only because the sample models use
+continuous times, so no tie ever occurs.
+
+**Impact of changing it:** any model that reneges with integer, rounded or otherwise
+deterministic times could change results, in either direction. Breaking under the project
+definition, so it needs a `**BREAKING:**` HISTORY.md bullet and a `### ⚠️ Breaking changes`
+entry. It is also the main obstacle to merging the two store classes (#117): a single class
+has to pick one resolution, so one group of existing users changes.
+
+**Pinned by:**
+`tests/test_resources.py::test_priority_store_serves_a_waiter_whose_patience_expires_as_the_unit_is_released`
+asserts the scenario above for all four implementations, with a comment recording that it
+encodes a deferred decision. Update the `VidigiPriorityStore` expectation if the decision
+changes.
+
+**Related:** the separate bug where a unit granted on the same instant as a `cancel_get` was
+lost entirely is fixed in 2.1.0 (see HISTORY.md); this entry is only about which entity
+wins the tie.
