@@ -525,6 +525,267 @@ def test_custom_entity_icon_list_is_not_mutated(
 
 
 # --------------------------------------------------------------------------- #
+# entity_icon_by / entity_icon_map
+# --------------------------------------------------------------------------- #
+
+ICON_BY_LIST = ["A", "B", "C", "D"]
+
+
+@pytest.fixture
+def priority_log():
+    """Five entities, each carrying a `priority` column on every event.
+
+    Entity 1 is priority 1 throughout; 2 is priority 2 throughout; 3 starts at 2 and
+    is bumped to 1 when it moves to `waiting2` at t=25; 4 has no priority at all
+    (NaN); 5 is priority 1 and arrives late enough (first drawn at snapshot 20) to
+    get a `spawn_in_from_arrival` row at 20 and a phantom row at 10. The NaN is also
+    what makes the column float, so the integer map key below has to match a float.
+    """
+    specs = [
+        (0, 1, "arrival_departure", "arrival", 1),
+        (0, 1, "queue", "waiting", 1),
+        (45, 1, "arrival_departure", "depart", 1),
+        (5, 2, "arrival_departure", "arrival", 2),
+        (5, 2, "queue", "waiting", 2),
+        (45, 2, "arrival_departure", "depart", 2),
+        (12, 3, "arrival_departure", "arrival", 2),
+        (12, 3, "queue", "waiting", 2),
+        (25, 3, "queue", "waiting2", 1),
+        (45, 3, "arrival_departure", "depart", 1),
+        (14, 4, "arrival_departure", "arrival", None),
+        (14, 4, "queue", "waiting", None),
+        (45, 4, "arrival_departure", "depart", None),
+        (22, 5, "arrival_departure", "arrival", 1),
+        (22, 5, "queue", "waiting", 1),
+        (45, 5, "arrival_departure", "depart", 1),
+    ]
+    return pd.DataFrame(
+        [
+            {
+                "time": time,
+                "entity_id": entity_id,
+                "event_type": event_type,
+                "event": event,
+                "priority": priority,
+            }
+            for time, entity_id, event_type, event, priority in specs
+        ]
+    )
+
+
+@pytest.fixture
+def priority_event_position_df():
+    from vidigi.utils import EventPosition, create_event_position_df
+
+    return create_event_position_df(
+        [
+            EventPosition(event="arrival", x=50, y=300, label="Arrival"),
+            EventPosition(event="waiting", x=400, y=275, label="Waiting"),
+            EventPosition(event="waiting2", x=400, y=175, label="Waiting 2"),
+            EventPosition(event="depart", x=270, y=70, label="Exit"),
+        ]
+    )
+
+
+def _icons_by_entity_and_snapshot(result):
+    """{(entity_id, snapshot_time): icon} over visible, individually-drawn rows."""
+    tracked = result[result["entity_id"].notnull()]
+    tracked = tracked[~tracked["_phantom"].fillna(False)]
+    return {
+        (row["entity_id"], row["snapshot_time"]): row["icon"]
+        for _, row in tracked.iterrows()
+    }
+
+
+@pytest.mark.parametrize("engine", ["numpy", "pandas"])
+def test_entity_icon_map_sets_icons_per_snapshot(
+    priority_log, priority_event_position_df, engine
+):
+    """Mapped values get the map's icon, everything else keeps its normal one.
+
+    Whole mapping, not a sample: it covers an entity that stays mapped (1, 5), one
+    that is never mapped (2), one whose value changes mid-journey (3, which must
+    switch exactly when it moves to `waiting2`), and one with a missing value (4).
+    The integer key `1` must match the float `1.0` the NaN forces on the column.
+    """
+    reshaped = reshape_for_animations(
+        priority_log, every_x_time_units=10, limit_duration=50, engine=engine
+    )
+    baseline = generate_animation_df(
+        reshaped, priority_event_position_df, custom_entity_icon_list=ICON_BY_LIST
+    )
+    result = generate_animation_df(
+        reshaped,
+        priority_event_position_df,
+        custom_entity_icon_list=ICON_BY_LIST,
+        entity_icon_by="priority",
+        entity_icon_map={1: "X"},
+    )
+
+    icons = _icons_by_entity_and_snapshot(result)
+
+    assert icons == {
+        # Priority 1 throughout
+        **{(1.0, t): "X" for t in (0, 10, 20, 30, 40, 50)},
+        # Priority 2: not in the map, so its normal (second) icon
+        **{(2.0, t): "B" for t in (10, 20, 30, 40, 50)},
+        # 2 then 1: normal (third) icon until it moves to `waiting2` at t=25, so the
+        # change shows at snapshot 30. The t=10 row is its spawn row, still priority 2.
+        (3.0, 10): "C",
+        (3.0, 20): "C",
+        **{(3.0, t): "X" for t in (30, 40, 50)},
+        # Missing priority: normal (fourth) icon throughout
+        **{(4.0, t): "D" for t in (10, 20, 30, 40, 50)},
+        # Priority 1, arrives late: the t=20 row is its spawn row, already mapped
+        **{(5.0, t): "X" for t in (20, 30, 40, 50)},
+    }
+
+    # Everything not mapped is exactly what it was without the arguments.
+    base_icons = _icons_by_entity_and_snapshot(baseline)
+    unmapped = {key: icon for key, icon in icons.items() if icon != "X"}
+    assert unmapped == {key: base_icons[key] for key in unmapped}
+
+
+def test_entity_icon_map_leaves_phantom_rows_invisible(
+    priority_log, priority_event_position_df
+):
+    """The invisible phantom lead rows keep PHANTOM_ICON, whatever the map says."""
+    from vidigi.prep import PHANTOM_ICON
+
+    reshaped = reshape_for_animations(
+        priority_log, every_x_time_units=10, limit_duration=50
+    )
+    result = generate_animation_df(
+        reshaped,
+        priority_event_position_df,
+        custom_entity_icon_list=ICON_BY_LIST,
+        entity_icon_by="priority",
+        entity_icon_map={1: "X"},
+    )
+
+    phantoms = result[result["_phantom"].fillna(False).astype(bool)]
+
+    # Entity 5 is priority 1 and has a phantom, so it is one a late-running map
+    # would turn into a visible "X"
+    assert 5.0 in set(phantoms["entity_id"])
+    assert (phantoms["icon"] == PHANTOM_ICON).all()
+
+
+@pytest.mark.parametrize("gauges", [False, True])
+def test_entity_icon_map_never_replaces_the_overflow_label(
+    overflow_queue_log, basic_event_position_df, gauges
+):
+    """`+ n more` (or the gauge) survives even when every entity is mapped.
+
+    Every entity here is priority 1, so the overflow row is built from a mapped row;
+    it would read "X" if the map were applied after the overflow block rewrote it.
+    """
+    log = overflow_queue_log.assign(priority=1)
+    reshaped = reshape_for_animations(
+        log, every_x_time_units=10, limit_duration=30, step_snapshot_max=5
+    )
+    result = generate_animation_df(
+        reshaped,
+        basic_event_position_df,
+        step_snapshot_max=5,
+        wrap_queues_at=5,
+        step_snapshot_limit_gauges=gauges,
+        entity_icon_by="priority",
+        entity_icon_map={1: "X"},
+    )
+
+    overflow = result[result["additional"].notna()]
+    assert not overflow.empty
+    assert (~overflow["icon"].eq("X")).all()
+    assert overflow["icon"].str.contains("more|█").all()
+
+    individual = result[
+        result["additional"].isna()
+        & result["entity_id"].notna()
+        & ~result["_phantom"].fillna(False).astype(bool)
+    ]
+    assert (individual["icon"] == "X").all()
+
+
+def test_entity_icon_args_default_to_a_no_op(priority_log, priority_event_position_df):
+    """Passing neither argument, or both as None, is identical output."""
+    reshaped = reshape_for_animations(
+        priority_log, every_x_time_units=10, limit_duration=50
+    )
+    omitted = generate_animation_df(reshaped, priority_event_position_df)
+    explicit_none = generate_animation_df(
+        reshaped,
+        priority_event_position_df,
+        entity_icon_by=None,
+        entity_icon_map=None,
+    )
+
+    pd.testing.assert_frame_equal(omitted, explicit_none)
+
+
+def test_entity_icon_by_without_map_raises(priority_log, priority_event_position_df):
+    reshaped = reshape_for_animations(
+        priority_log, every_x_time_units=10, limit_duration=50
+    )
+
+    with pytest.raises(ValueError, match="must be passed together"):
+        generate_animation_df(
+            reshaped, priority_event_position_df, entity_icon_by="priority"
+        )
+
+
+def test_entity_icon_map_without_by_raises(priority_log, priority_event_position_df):
+    reshaped = reshape_for_animations(
+        priority_log, every_x_time_units=10, limit_duration=50
+    )
+
+    with pytest.raises(ValueError, match="must be passed together"):
+        generate_animation_df(
+            reshaped, priority_event_position_df, entity_icon_map={1: "X"}
+        )
+
+
+def test_entity_icon_by_missing_column_raises(priority_log, priority_event_position_df):
+    reshaped = reshape_for_animations(
+        priority_log, every_x_time_units=10, limit_duration=50
+    )
+
+    with pytest.raises(ValueError, match="entity_icon_by='prioirty'` is not a column"):
+        generate_animation_df(
+            reshaped,
+            priority_event_position_df,
+            entity_icon_by="prioirty",
+            entity_icon_map={1: "X"},
+        )
+
+
+def test_entity_icon_map_key_matching_nothing_warns(
+    priority_log, priority_event_position_df
+):
+    """A string key against a numeric column is a silent no-op without the warning."""
+    reshaped = reshape_for_animations(
+        priority_log, every_x_time_units=10, limit_duration=50
+    )
+
+    with pytest.warns(UserWarning, match=r"keys \['1'\] match no value") as caught:
+        result = generate_animation_df(
+            reshaped,
+            priority_event_position_df,
+            custom_entity_icon_list=ICON_BY_LIST,
+            entity_icon_by="priority",
+            entity_icon_map={"1": "X", 2: "Y"},
+        )
+
+    # The values actually present are listed, so the str/int mismatch is visible
+    message = next(str(w.message) for w in caught if "match no value" in str(w.message))
+    assert "1.0" in message
+    # The key that does match still works, and the unmatched "1" changed nothing
+    icons = _icons_by_entity_and_snapshot(result)
+    assert {icons[(2.0, t)] for t in (10, 20, 30, 40, 50)} == {"Y"}
+    assert {icons[(1.0, t)] for t in (0, 10, 20, 30, 40, 50)} == {"A"}
+
+
+# --------------------------------------------------------------------------- #
 # Overflow placeholder
 # --------------------------------------------------------------------------- #
 

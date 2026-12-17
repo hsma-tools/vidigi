@@ -10,6 +10,14 @@
     - Everything built on `reshape_for_animations` gets faster with it: `queue_size_over_time`, `activity_occupancy_stats`, `plot_queue_size`, `plot_warm_up_diagnostic` and the `TrialLogger` methods that wrap them (`queue_size_over_time` over one simulated day at one-minute snapshots: about 7 seconds to 0.03). These use the default engine
     - Long runs with fine snapshot spacing are processed in blocks of whole snapshots holding about 100,000 entity-snapshot pairs, which keeps peak memory low, including under Pyodide / stlite (a single snapshot is never split, so one with an enormous number of entities present still needs memory in proportion)
     - Removed two `gc.collect()` calls from `reshape_for_animations`. Each found nothing to collect and left peak memory unchanged, but cost about 40 to 50 ms a call, which was a large fraction of the new engine's run time
+- New `entity_icon_by` / `entity_icon_map` arguments on `animate_activity_log` and `generate_animation_df`, for showing a different icon for particular values of an event-log column - e.g. `entity_icon_by="priority", entity_icon_map={1: "🚨", 2: "⚠️"}` - without dropping down to the three step-by-step functions and editing the `icon` column by hand
+    - The icon follows the value on the entity's latest event at each snapshot, like `entity_colour_by`, so it changes if the value does. This means the column should be logged on every event of an entity's journey, not only at arrival; wherever it is missing, the entity shows its normal icon
+    - Any value missing from the map keeps the entity's normal icon (from `custom_entity_icon_list` or the default list), so a partial map such as `{1: "🚨"}` overrides just the values you name. The `+ n more` / gauge overflow label is never replaced
+    - Keys must equal the column's values: an integer key matches `1.0` as well as `1`, but the string `"1"` matches neither. A key that matches no value in the animated window raises a `UserWarning` listing the values actually present, rather than silently doing nothing. Passing only one of the two arguments, or an `entity_icon_by` that is not a column of the data, raises `ValueError`
+    - Unlike `entity_colour_by`, this works with plain emoji, so no icon font is needed; with `entity_icon_font` the map's values are that font's codepoints or ligature names
+    - The default `None` is a no-op: output is identical to omitting the arguments, and nothing changes for existing callers
+    - `EventLogger` / `TrialLogger.animate_activity_log` accept both through their existing `**kwargs`
+    - `example_3_simplest_case_priority_resource` and `example_7_simplest_case_priority_resource_storewrapper` now lead with this, keeping the step-by-step version as a "full control" section for logic a lookup can't express; `feat_custom_icons` gains a section on it
 
 # 2.0.0
 
