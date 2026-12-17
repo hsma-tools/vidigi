@@ -328,3 +328,76 @@ def test_context_manager_renege_without_race_has_no_false_never_awaited_warning(
     assert len(store.items) == 1
     assert store.count == 0
     assert store.n_waiting == 0
+
+
+# MARK: pinned: same-instant release vs patience timeout (pending_fixes.md #8)
+
+
+def _tie_outcomes(make_store, *, native):
+    """3 entities, 1 unit: entity 2 waits from t=2 with patience 1 (expires t=3), and the
+    holder (entity 1) releases at exactly t=3. Returns the sorted (time, entity, outcome)."""
+    env = simpy.Environment()
+    store = make_store(env)
+    log = []
+
+    def entity(i, arrive, patience, hold):
+        yield env.timeout(arrive)
+        req = store.request() if native else store.get_direct()
+        result = yield req | env.timeout(patience)
+        if req not in result:
+            if native:
+                req.cancel()
+            else:
+                store.cancel_get(req)
+            log.append((env.now, i, "renege"))
+            return
+        log.append((env.now, i, "start"))
+        yield env.timeout(hold)
+        log.append((env.now, i, "end"))
+        if native:
+            store.release(req)
+        else:
+            store.put(result[req])
+
+    for i, spec in enumerate([(0, 3, 1), (1, 2, 2), (2, 1, 3)]):
+        env.process(entity(i, *spec))
+    env.run()
+    return sorted(log)
+
+
+def test_priority_store_serves_a_waiter_whose_patience_expires_as_the_unit_is_released():
+    """PINNED CURRENT BEHAVIOUR, NOT A VERIFIED EXPECTATION - see pending_fixes.md #8.
+
+    `VidigiPriorityStore` hands a released unit straight to the waiting get, so the waiter
+    is served even though its patience timeout falls on the same instant. `simpy.Resource`,
+    `simpy.PriorityResource` and `VidigiStore` all let it renege instead. Which is right is
+    undecided and changing it alters results for existing models, so this asserts what
+    happens today. Update it alongside any decision.
+    """
+    served = [
+        (0, 0, "start"),
+        (1, 0, "end"),
+        (1, 1, "start"),
+        (3, 1, "end"),
+        (3, 2, "start"),
+        (6, 2, "end"),
+    ]
+    reneged = [
+        (0, 0, "start"),
+        (1, 0, "end"),
+        (1, 1, "start"),
+        (3, 1, "end"),
+        (3, 2, "renege"),
+    ]
+
+    def vidigi(cls):
+        return lambda env: cls(env, num_resources=1, label="bed")
+
+    assert _tie_outcomes(vidigi(VidigiPriorityStore), native=False) == served
+    # The three that agree with each other - the reference the priority store diverges from.
+    assert _tie_outcomes(vidigi(VidigiStore), native=False) == reneged
+    assert _tie_outcomes(lambda env: simpy.Resource(env, 1), native=True) == reneged
+    assert (
+        _tie_outcomes(lambda env: simpy.PriorityResource(env, 1), native=True)
+        == reneged
+    )
