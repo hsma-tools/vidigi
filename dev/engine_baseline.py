@@ -99,6 +99,17 @@ ENGINES = {
         "figure": {"row_engine": "vectorised"},
         "end_to_end": {"row_engine": "vectorised"},
     },
+    # Only the figure switch (how the animated figure is assembled).
+    "figure_px_scatter": {
+        "reshape": {},
+        "figure": {"figure_engine": "px_scatter"},
+        "end_to_end": {"figure_engine": "px_scatter"},
+    },
+    "figure_go_figure": {
+        "reshape": {},
+        "figure": {"figure_engine": "go_figure"},
+        "end_to_end": {"figure_engine": "go_figure"},
+    },
     "new": {
         "reshape": {"engine": "numpy"},
         "figure": {"figure_engine": "go_figure", "row_engine": "vectorised"},

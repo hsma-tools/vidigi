@@ -1295,6 +1295,38 @@ def _build_figure_cases() -> list[FigureCase]:
         entity_colour_by="priority",
     )
 
+    # What `figure_engine` builds from: a label that repeats (so one frame draws
+    # rows from different times, away from each other in the frame), a figure with
+    # a single frame, and the optional traces together.
+    add("time_minute_of_hour", a, time_display_units="%M", start_date=START_DATE)
+    add(
+        "time_minute_of_hour_colour",
+        overflow,
+        time_display_units="%M",
+        start_date=START_DATE,
+        entity_colour_by="priority",
+    )
+    single = "stable__single_frame::plain"
+    add("colour_single_frame", single, entity_colour_by="priority")
+    add("annotation_single_frame", single, entity_annotation_by="age")
+    add(
+        "annotation_colour_overflow_hover_off",
+        overflow,
+        entity_colour_by="priority",
+        entity_annotation_by="age",
+        entity_icon_font="Arial",
+        hover_text_entity=None,
+    )
+    # Plotly Express rejects a repeated custom_data column; the faster build must
+    # not quietly accept it instead.
+    add(
+        "err_hover_custom_data_duplicated",
+        a,
+        hover_text_entity="%{customdata[0]} / %{customdata[1]}",
+        custom_hover_data=["priority", "priority"],
+    )
+    add("hover_custom_data_empty", a, hover_text_entity="Entity", custom_hover_data=[])
+
     # The experimental go backend, which must be unaffected by any engine option.
     # It only accepts entity IDs that are floats - which they are whenever some
     # snapshot has nobody in it, as in the late-start frame.

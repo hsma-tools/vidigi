@@ -1,6 +1,6 @@
 """Time the stages of the animation pipeline on larger-than-test logs.
 
-    VIRTUAL_ENV= uv run python dev/benchmark.py [reshape|rows]
+    VIRTUAL_ENV= uv run python dev/benchmark.py [reshape|rows|figure]
 
 Reuses the SimPy clinic from the engine corpus. Numbers go in PR descriptions; this
 is not part of the test suite, and timings depend on the machine.
@@ -79,11 +79,18 @@ def bench_reshape(repeats):
         bench_one(name, clinic, kwargs, repeats)
 
 
-def time_engines(positioned, positions, extra, repeats):
-    """Best time of `generate_animation` under each row engine, alternating them so
-    that drift on the machine (this takes seconds, and Plotly Express dominates it)
-    hits both equally."""
-    timings = {"legacy": [], "vectorised": []}
+def time_engines(
+    positioned,
+    positions,
+    extra,
+    repeats,
+    switch="row_engine",
+    engines=("legacy", "vectorised"),
+):
+    """Best time of `generate_animation` under each engine of one switch, alternating
+    them so that drift on the machine (this takes seconds, and Plotly Express
+    dominates it) hits both equally."""
+    timings = {engine: [] for engine in engines}
     for _ in range(repeats):
         for engine, seconds in timings.items():
             started = time.perf_counter()
@@ -91,11 +98,11 @@ def time_engines(positioned, positions, extra, repeats):
                 positioned.copy(),
                 positions,
                 scenario=corpus.SCENARIO,
-                row_engine=engine,
+                **{switch: engine},
                 **extra,
             )
             seconds.append(time.perf_counter() - started)
-    return min(timings["legacy"]), min(timings["vectorised"])
+    return tuple(min(timings[engine]) for engine in engines)
 
 
 def bench_rows(repeats):
@@ -126,11 +133,50 @@ def bench_rows(repeats):
             )
 
 
+def bench_figure(repeats):
+    """`generate_animation` under each figure engine, by which optional traces it
+    draws. Colour groups and annotations multiply the traces, which is where
+    Plotly Express is slowest."""
+    print(
+        f"{'generate_animation':<48}{'px_scatter':>12}{'go_figure':>11}{'speed-up':>10}"
+    )
+    positions = corpus.positions("clinic")
+    settings = (
+        ("defaults", {}),
+        ("hover off", {"hover_text_entity": None}),
+        ("colour by priority", {"entity_colour_by": "priority"}),
+        (
+            "colour + annotation",
+            {"entity_colour_by": "priority", "entity_annotation_by": "age"},
+        ),
+    )
+    for name, clinic, kwargs in MODELS:
+        log = corpus.clinic_log(**clinic)
+        positioned = generate_animation_df(
+            reshape_for_animations(log, **kwargs), positions
+        )
+        for label, extra in settings:
+            px_s, go_s = time_engines(
+                positioned,
+                positions,
+                extra,
+                repeats,
+                switch="figure_engine",
+                engines=("px_scatter", "go_figure"),
+            )
+            print(
+                f"{name + ' / ' + label:<48}{px_s:>11.2f}s{go_s:>10.2f}s"
+                f"{px_s / go_s:>9.1f}x   ({len(positioned)} rows)"
+            )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "stage", nargs="?", default="reshape", choices=("reshape", "rows")
+        "stage", nargs="?", default="reshape", choices=("reshape", "rows", "figure")
     )
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
-    {"reshape": bench_reshape, "rows": bench_rows}[args.stage](args.repeats)
+    {"reshape": bench_reshape, "rows": bench_rows, "figure": bench_figure}[args.stage](
+        args.repeats
+    )
