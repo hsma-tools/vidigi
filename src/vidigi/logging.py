@@ -83,6 +83,10 @@ from vidigi.plots import (
     plot_warm_up_diagnostic as _plot_warm_up_diagnostic,
 )
 from vidigi.prep import (
+    ReshapeEngine,
+    _validate_reshape_engine,
+)
+from vidigi.prep import (
     reshape_for_animations as _reshape_for_animations,
 )
 from vidigi.process_mapping import (
@@ -197,6 +201,7 @@ def _dfg_across_runs(
     warm_up: float | None,
     occupancy_metrics: bool,
     occupancy_snapshot_interval: float,
+    reshape_engine: ReshapeEngine = "numpy",
 ):
     """Node/edge tables for one combined cross-run process map.
 
@@ -292,6 +297,7 @@ def _dfg_across_runs(
             every_x_time_units=occupancy_snapshot_interval,
             warm_up=warm_up or 0,
             across_runs="average",
+            reshape_engine=reshape_engine,
         )
         if not occupancy_stats.empty:
             nodes = nodes.merge(
@@ -1097,6 +1103,7 @@ class EventLogger:
         warm_up: float | None = None,
         occupancy_metrics: bool = False,
         occupancy_snapshot_interval: float = 1,
+        reshape_engine: ReshapeEngine = "numpy",
         **kwargs,
     ):
         """
@@ -1138,6 +1145,12 @@ class EventLogger:
         occupancy_snapshot_interval : float, default=1
             Snapshot granularity for `occupancy_metrics`, in `input_time_format`
             units. A larger value is faster and coarser.
+        reshape_engine : {"numpy", "pandas"}, default="numpy"
+            Which `reshape_for_animations` engine `occupancy_metrics` uses for
+            its queue figures. Both give identical output; "numpy" is much
+            faster, and "pandas" is the original implementation. Checked even
+            when `occupancy_metrics` is off, so a mistyped value always raises
+            `ValueError`.
         **kwargs
             Arbitrary keyword arguments passed to the underlying rendering
             functions (`dfg_to_graphviz`, `dfg_to_cytoscape`, etc.).
@@ -1164,6 +1177,7 @@ class EventLogger:
         - :func:`dfg_to_cytoscape_streamlit`: For streamlit cytoscape styling kwargs.
 
         """
+        _validate_reshape_engine(reshape_engine, "reshape_engine")
         raw_df = self.to_dataframe()
         df = add_sim_timestamp(raw_df, time_unit=input_time_format, warm_up=warm_up)
 
@@ -1173,6 +1187,7 @@ class EventLogger:
                 raw_df,
                 every_x_time_units=occupancy_snapshot_interval,
                 warm_up=warm_up or 0,
+                reshape_engine=reshape_engine,
             )
 
         nodes, edges = discover_dfg(
@@ -1922,6 +1937,7 @@ class TrialLogger:
         warm_up: float | None = None,
         occupancy_metrics: bool = False,
         occupancy_snapshot_interval: float = 1,
+        reshape_engine: ReshapeEngine = "numpy",
         **kwargs,
     ):
         """
@@ -1969,6 +1985,11 @@ class TrialLogger:
             two conventions differ for a step absent from some runs.
         occupancy_snapshot_interval : float, default=1
             Snapshot granularity for ``occupancy_metrics``.
+        reshape_engine : {"numpy", "pandas"}, default="numpy"
+            Which ``reshape_for_animations`` engine ``occupancy_metrics`` uses
+            for its queue figures. Both give identical output; ``"numpy"`` is
+            much faster, and ``"pandas"`` is the original implementation.
+            Checked even when ``occupancy_metrics`` is off.
         **kwargs
             Forwarded to the renderer. An auto ``title`` (graphviz) or
             ``caption`` (cytoscape) is set unless you pass your own.
@@ -2012,6 +2033,7 @@ class TrialLogger:
                 "Pass either `run_number=` (one replication) or "
                 "`across_runs=True` (one combined cross-run graph), not both."
             )
+        _validate_reshape_engine(reshape_engine, "reshape_engine")
 
         trial_df = self._trial_dataframe
         runs = sorted(trial_df["run_number"].unique().tolist())
@@ -2039,6 +2061,7 @@ class TrialLogger:
                 warm_up=warm_up,
                 occupancy_metrics=occupancy_metrics,
                 occupancy_snapshot_interval=occupancy_snapshot_interval,
+                reshape_engine=reshape_engine,
                 **kwargs,
             )
 
@@ -2058,6 +2081,7 @@ class TrialLogger:
             warm_up=warm_up,
             occupancy_metrics=occupancy_metrics,
             occupancy_snapshot_interval=occupancy_snapshot_interval,
+            reshape_engine=reshape_engine,
         )
 
         caveat = (
@@ -2441,6 +2465,7 @@ class TrialLogger:
         highlight_bands: list[dict] | None = None,
         warm_up: int = 0,
         backend: PlotBackend = "express",
+        reshape_engine: ReshapeEngine = "numpy",
         **kwargs,
     ):
         """
@@ -2479,6 +2504,10 @@ class TrialLogger:
             deterministic name and order instead of `px`'s automatic grouping,
             which some callers find easier to target when restyling the figure
             afterwards. `**kwargs` is ignored when `backend="go"`.
+        reshape_engine : {"numpy", "pandas"}, default="numpy"
+            Which `reshape_for_animations` engine counts the queues. Both give
+            identical output; "numpy" is much faster, and "pandas" is the
+            original implementation. See `vidigi.plots.plot_queue_size`.
         **kwargs
             Additional keyword arguments passed to `plotly.express.line`. Ignored
             (with a warning) when `backend="go"`.
@@ -2532,6 +2561,7 @@ class TrialLogger:
             shared_y_axis=shared_y_axis,
             highlight_bands=highlight_bands,
             backend=backend,
+            reshape_engine=reshape_engine,
             **kwargs,
         )
 
@@ -2767,6 +2797,7 @@ class TrialLogger:
         limit_duration: float | None = None,
         show_ensemble: bool = True,
         show_runs: bool = False,
+        reshape_engine: ReshapeEngine = "numpy",
         **kwargs,
     ):
         """
@@ -2802,6 +2833,11 @@ class TrialLogger:
             If True, also draws every individual replication's own raw
             series, at `opacity=0.2` under one shared legend entry. See
             `vidigi.plots.plot_warm_up_diagnostic`.
+        reshape_engine : {"numpy", "pandas"}, default="numpy"
+            Which `reshape_for_animations` engine counts the queue for
+            `series="queue"`. Both give identical output; "numpy" is much
+            faster, and "pandas" is the original implementation. See
+            `vidigi.plots.plot_warm_up_diagnostic`.
         **kwargs : dict
             Additional keyword arguments forwarded to
             `vidigi.plots.plot_warm_up_diagnostic` (e.g. `entity_col_name`,
@@ -2828,6 +2864,7 @@ class TrialLogger:
             limit_duration=limit_duration,
             show_ensemble=show_ensemble,
             show_runs=show_runs,
+            reshape_engine=reshape_engine,
             **kwargs,
         )
 

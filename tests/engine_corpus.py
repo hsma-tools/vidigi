@@ -78,16 +78,22 @@ START_DATE = "2025-01-01"
 # --------------------------------------------------------------------------- #
 
 
-def clinic_log(
+def clinic_log(seed: int, **kwargs) -> pd.DataFrame:
+    """The event log of :func:`clinic_logger`, as a DataFrame."""
+    return clinic_logger(seed, **kwargs).to_dataframe()
+
+
+def clinic_logger(
     seed: int,
     *,
+    run_number: int = 1,
     capacity: int = 3,
     mean_iat: float = 5.0,
     mean_service: float = 12.0,
     until: float = 300.0,
     review: bool = False,
     pathways: bool = False,
-) -> pd.DataFrame:
+) -> EventLogger:
     """A SimPy clinic logged with ``EventLogger`` and ``VidigiStore``.
 
     Entities arrive, queue (``wait``), use one of ``capacity`` resources
@@ -98,7 +104,7 @@ def clinic_log(
     """
     rng = random.Random(seed)
     env = simpy.Environment()
-    logger = EventLogger(env=env, run_number=1)
+    logger = EventLogger(env=env, run_number=run_number)
     store = VidigiStore(env, num_resources=capacity, label="cubicle", logger=logger)
 
     def patient(pid):
@@ -127,7 +133,7 @@ def clinic_log(
 
     env.process(arrivals())
     env.run(until=until)
-    return logger.to_dataframe()
+    return logger
 
 
 def heavy_ties_log(seed: int = 7, n: int = 60) -> pd.DataFrame:
@@ -1674,10 +1680,15 @@ _ANALYSIS_FUNCTIONS = {
 }
 
 
-def run_analysis(log: pd.DataFrame, case: AnalysisCase):
+def run_analysis(
+    log: pd.DataFrame, case: AnalysisCase, engine_kwargs: dict | None = None
+):
     """Outcome of an analysis function that reshapes internally."""
     return call(
-        _ANALYSIS_FUNCTIONS[case.function], log.copy(), *case.args, **case.kwargs
+        _ANALYSIS_FUNCTIONS[case.function],
+        log.copy(),
+        *case.args,
+        **{**case.kwargs, **(engine_kwargs or {})},
     )
 
 

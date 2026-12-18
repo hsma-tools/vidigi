@@ -35,6 +35,22 @@ SnapshotAlignment: TypeAlias = Literal["warm_up", "run_start"]
 ReshapeEngine: TypeAlias = Literal["numpy", "pandas"]
 
 
+def _validate_reshape_engine(engine, argument: str = "engine") -> str:
+    """The engine, lower-cased, or a `ValueError` naming `argument` and the options.
+
+    Also called by the functions built on `reshape_for_animations`, which take the
+    engine as `reshape_engine`, so that a mistyped value is caught even on a path
+    that never reshapes.
+    """
+    if not isinstance(engine, str) or engine.lower() not in get_args(ReshapeEngine):
+        raise ValueError(
+            f"Invalid {argument} passed: '{engine}'. Options are: 'numpy' (the "
+            f"default) or 'pandas' (the original, slower implementation). Matching "
+            f"is case-insensitive."
+        )
+    return engine.lower()
+
+
 def _warn_on_entities_without_an_arrival(
     event_log: pd.DataFrame,
     pivoted_log: pd.DataFrame,
@@ -754,13 +770,7 @@ def reshape_for_animations(
     - Fix the automatic exit at the end of the simulation run for all entities.
     """
     # Validate the engine before doing any work.
-    if not isinstance(engine, str) or engine.lower() not in get_args(ReshapeEngine):
-        raise ValueError(
-            f"Invalid engine passed: '{engine}'. Options are: 'numpy' (the default) "
-            f"or 'pandas' (the original, slower implementation). Matching is "
-            f"case-insensitive."
-        )
-    engine = engine.lower()
+    engine = _validate_reshape_engine(engine)
 
     # Accept an EventLogger / TrialLogger in place of a DataFrame; `run_number`
     # picks one replication out of a TrialLogger.
