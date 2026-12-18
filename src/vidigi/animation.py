@@ -1,5 +1,6 @@
 import base64
 import datetime as dt
+import logging
 import mimetypes
 import time
 import warnings
@@ -57,6 +58,13 @@ AnimationBackend: TypeAlias = Literal[
 # computes the same values without a Python call per row; "legacy" is the original
 # per-row implementation, kept so the two can be compared.
 RowEngine: TypeAlias = Literal["vectorised", "legacy"]
+
+# How the animated figure itself is built. "go_figure" (the default) assembles the
+# frames directly as Plotly Graph Objects, with Plotly Express drawing only a
+# one-row-per-category skeleton that supplies the styling; "px_scatter" is the
+# original build, handing every row to `px.scatter`. Applies to the express
+# backend only. Both give identical figures.
+FigureEngine: TypeAlias = Literal["go_figure", "px_scatter"]
 
 # The real-world duration of one simulation time unit, used to turn snapshot times
 # into datetimes. Each is also accepted in the singular.
@@ -124,6 +132,38 @@ _MARGIN_FLOORS = {"l": 80, "r": 80, "t": 100, "b": 80}
 _MARGIN_CAPS = {"l": 400, "r": 450, "t": 250, "b": 300}
 
 
+def _placeholder_trace(category, template) -> go.Scatter:
+    """An empty trace standing in for `category` in a frame it has no points in.
+
+    `template` is a real trace of that category (or ``None``), which supplies the
+    colour and legend setting to carry over.
+    """
+    marker_color = template.marker.color if template is not None else None
+    return go.Scatter(
+        x=[None],
+        y=[None],
+        text=[None],
+        mode="markers+text",
+        name=category,
+        # Null x/y already draw nothing, so a trace-level `opacity=0` isn't
+        # needed for *this* frame - and setting one anyway is actively
+        # harmful: Plotly's frame animation only patches attributes a frame
+        # explicitly sets, and a real (non-placeholder) trace from px never
+        # sets a trace-level `opacity` (only `marker.opacity`, applied
+        # uniformly - see the `opacity=0` passed to `px.scatter` in
+        # `generate_animation`). So a
+        # trace-level 0 here would never get reset back to 1, leaving a
+        # category invisible for the rest of the animation once it does have
+        # entities, if it happened to be empty in the frame that first
+        # created this placeholder.
+        marker=dict(opacity=0, color=marker_color),
+        legendgroup=category,
+        showlegend=getattr(template, "showlegend", None)
+        if template is not None
+        else None,
+    )
+
+
 def _reconcile_grouped_traces(fig: go.Figure, categories) -> None:
     """Guarantee exactly one trace per `color=` category, in a fixed order, in
     `fig.data` and every frame.
@@ -155,30 +195,7 @@ def _reconcile_grouped_traces(fig: go.Figure, categories) -> None:
     templates = {category: _find_template(category) for category in categories}
 
     def _placeholder(category):
-        template = templates[category]
-        marker_color = template.marker.color if template is not None else None
-        return go.Scatter(
-            x=[None],
-            y=[None],
-            text=[None],
-            mode="markers+text",
-            name=category,
-            # Null x/y already draw nothing, so a trace-level `opacity=0` isn't
-            # needed for *this* frame - and setting one anyway is actively
-            # harmful: Plotly's frame animation only patches attributes a frame
-            # explicitly sets, and a real (non-placeholder) trace from px never
-            # sets a trace-level `opacity` (only `marker.opacity`, applied
-            # uniformly - see the `opacity=0` passed to `px.scatter` above). So a
-            # trace-level 0 here would never get reset back to 1, leaving a
-            # category invisible for the rest of the animation once it does have
-            # entities, if it happened to be empty in the frame that first
-            # created this placeholder.
-            marker=dict(opacity=0, color=marker_color),
-            legendgroup=category,
-            showlegend=getattr(template, "showlegend", None)
-            if template is not None
-            else None,
-        )
+        return _placeholder_trace(category, templates[category])
 
     # `fig.data = (...)` only accepts a permutation of fig's *own* existing traces -
     # new ones have to be added first, then the whole set reordered into place.
@@ -198,7 +215,7 @@ def _reconcile_grouped_traces(fig: go.Figure, categories) -> None:
         )
 
 
-def _disable_axis_clipping(fig: go.Figure) -> None:
+def _disable_axis_clipping(fig: go.Figure, frames: bool = True) -> None:
     """Stop Plotly clipping scatter markers/text at the axis line.
 
     Stage labels are drawn past the rightmost event anchor and queue/resource
@@ -210,7 +227,8 @@ def _disable_axis_clipping(fig: go.Figure) -> None:
     for trace in fig.data:
         if trace.type == "scatter":
             trace.cliponaxis = False
-    for frame in fig.frames or ():
+    # `frames=False` for a figure whose frame traces were built with it already set.
+    for frame in (fig.frames or ()) if frames else ():
         for trace in frame.data:
             if getattr(trace, "type", None) == "scatter":
                 try:
@@ -219,6 +237,320 @@ def _disable_axis_clipping(fig: go.Figure) -> None:
                     # Frame data stored as a bare dict - the base trace it
                     # merges onto already carries cliponaxis=False.
                     pass
+
+
+def _annotation_frame(
+    entity_df: pd.DataFrame, entity_annotation_by: str, not_overflow, offset_y: float
+) -> pd.DataFrame:
+    """The entity frame with the text and y position of its annotation trace added."""
+    _annotation_df = entity_df.copy()
+    # NaN on the synthetic "+ N more" / gauge overflow row - it isn't a real
+    # entity, so it gets no annotation, the same exemption the icon trace
+    # already gives it from flipping and icon fonts.
+    _entity_annotation_text = _annotation_df[entity_annotation_by].where(not_overflow)
+    # A phantom row (`step_snapshot_reveal_pop_in` / `spawn_in_from_arrival`,
+    # see `generate_animation_df`) is a real entity, not overflow, so the
+    # `.where` above leaves its real annotation text in place - unlike the icon
+    # trace, which is deliberately given an invisible `PHANTOM_ICON` on these
+    # rows. Blanked here to match: this is a second, independent `<text>` node
+    # with its own d3 join, so an unblanked real label would itself fly in at
+    # the reveal/spawn frame, one trace after the icon trace's own fly-in was
+    # just fixed. NaN would not do - a falsy `text` value gets its node removed
+    # by Plotly, which is exactly the failure mode this whole feature exists to
+    # avoid (see that docstring) - so this uses the same placeholder glyph the
+    # icon trace does.
+    if "_phantom" in _annotation_df.columns:
+        _entity_annotation_text = _entity_annotation_text.mask(
+            _annotation_df["_phantom"].fillna(False), PHANTOM_ICON
+        )
+    _annotation_df["_entity_annotation_text"] = _entity_annotation_text
+    _annotation_df["_entity_annotation_y"] = _annotation_df["y_final"] + offset_y
+    return _annotation_df
+
+
+logger = logging.getLogger(__name__)
+
+
+class _CannotMatchPx(Exception):
+    """Raised by `_build_go_figure` for input whose `px.scatter` output it cannot
+    reproduce exactly. The caller then builds the figure with `px.scatter`."""
+
+
+# The trace attributes that carry one value per point. Everything else on a
+# Plotly Express trace is the same in every frame.
+_PER_POINT_KEYS = ("x", "y", "text", "ids", "hovertext", "customdata")
+
+
+def _holds_array(value) -> bool:
+    if isinstance(value, dict):
+        return any(_holds_array(v) for v in value.values())
+    return isinstance(value, (list, tuple, np.ndarray))
+
+
+def _frame_labels(frame_values: pd.Series):
+    """Codes, names and distinct values of the animation-frame column, with the
+    distinct values in order of first appearance - the order Plotly Express uses
+    for its frames.
+
+    Raises `_CannotMatchPx` for a column Plotly Express would treat differently:
+    one with missing values (it drops those rows), or one that is not numbers or
+    strings (the frame name is built with ``str()``, which is only known to agree
+    for those).
+    """
+    if frame_values.isna().any():
+        raise _CannotMatchPx("missing values in the animation frame column")
+    if not (
+        (
+            pd.api.types.is_numeric_dtype(frame_values)
+            and not pd.api.types.is_bool_dtype(frame_values)
+        )
+        or frame_values.map(lambda value: isinstance(value, str)).all()
+    ):
+        raise _CannotMatchPx("animation frame column is not numbers or strings")
+    codes, uniques = pd.factorize(frame_values, sort=False)
+    return codes, [str(value) for value in uniques], list(uniques)
+
+
+def _skeleton_figure(df, px_kwargs, positions, frame_column, labels):
+    """A `px.scatter` of just the rows at `positions`, with `labels` as their
+    animation frames. This is where Plotly Express supplies everything that is
+    not per-point data: the template, colours, axes, legend and animation controls.
+    """
+    skeleton_df = df.iloc[positions].copy()
+    skeleton_df[frame_column] = labels
+    return px.scatter(skeleton_df, **px_kwargs)
+
+
+def _validated_columns(df: pd.DataFrame, columns: dict) -> dict:
+    """The arrays Plotly stores for whole columns of `df`, keyed by trace
+    attribute. Plotly converts values one at a time, so a slice of one of these
+    equals what it would store for that slice passed on its own."""
+    for column in columns.values():
+        for name in [column] if isinstance(column, str) else column:
+            values = df[name]
+            # A nullable integer or boolean column with missing values becomes
+            # floats (or objects) as a whole, but a slice with none missing is
+            # converted on its own by Plotly Express and keeps its integers.
+            if (
+                pd.api.types.is_extension_array_dtype(values)
+                and (
+                    pd.api.types.is_numeric_dtype(values)
+                    or pd.api.types.is_bool_dtype(values)
+                )
+                and values.isna().any()
+            ):
+                raise _CannotMatchPx(f"nullable column {name!r} has missing values")
+    scratch = go.Scatter(**{key: df[column] for key, column in columns.items()})
+    return {key: scratch[key] for key in columns}
+
+
+def _template_trace(skeleton_trace: BaseTraceType) -> go.Scatter:
+    """The skeleton's trace without its per-point data."""
+    template = go.Scatter(skeleton_trace)
+    for key in _PER_POINT_KEYS:
+        template[key] = None
+    if _holds_array(template.to_plotly_json()):
+        raise _CannotMatchPx("Plotly Express set an unexpected per-point attribute")
+    return template
+
+
+def _build_go_figure(
+    sorted_df: pd.DataFrame,
+    px_kwargs: dict,
+    *,
+    group_column: str | None,
+    categories: Sequence | None,
+    hover_text: str | None,
+    style_frame_trace: Callable | None,
+    annotation_df: pd.DataFrame | None = None,
+    annotation_px_kwargs: dict | None = None,
+    style_annotation_trace: Callable | None = None,
+):
+    """Build the animation `px.scatter(sorted_df, **px_kwargs)` would, much faster.
+
+    Plotly Express spends nearly all its time creating and validating one trace per
+    frame per colour group, and the caller then touches each of them again. Here
+    `px.scatter` is called only on a one-row-per-category skeleton, which supplies
+    the figure object (so layout, subplot grid and animation controls come from
+    Plotly Express itself, whatever the template or defaults), and the traces of
+    every frame are assembled once from plain dicts.
+
+    `categories` is the full ordered list of colour groups (``None`` when the
+    figure is not grouped), each of which gets a trace in every frame, an empty
+    placeholder where it has no points. `hover_text` is the hover template, or
+    ``None`` for no hover. `style_frame_trace` is applied to each grouped trace
+    (or ``None``); the traces are given ``cliponaxis=False`` either way.
+
+    Returns ``(fig, annotation_trace)``: the second is the annotation trace for
+    the caller to add to ``fig.data`` (it is already in every frame), or ``None``.
+
+    Raises `_CannotMatchPx` - or anything else, which the caller treats the same
+    way - for input it cannot reproduce exactly, such as an empty frame or missing
+    frame labels.
+    """
+    if sorted_df.empty:
+        raise _CannotMatchPx("no rows")
+    hover_on = "hover_name" in px_kwargs
+    if hover_on and len(set(px_kwargs["custom_data"])) != len(px_kwargs["custom_data"]):
+        raise _CannotMatchPx("repeated custom_data columns")
+
+    frame_column = px_kwargs["animation_frame"]
+    frame_codes, frame_names, frame_values = _frame_labels(sorted_df[frame_column])
+    n_frames = len(frame_names)
+
+    # The skeleton: the first row of each colour group, all in the first frame -
+    # plus, when there is more than one frame, one more row in the second, so that
+    # Plotly Express builds the slider and buttons.
+    if group_column is None:
+        n_groups = 1
+        group_codes = np.zeros(len(sorted_df), dtype=np.int64)
+        positions = [0]
+    else:
+        group_values = sorted_df[group_column]
+        if group_values.isna().any():
+            raise _CannotMatchPx("missing values in the colour group column")
+        n_groups = len(categories)
+        group_codes = pd.Categorical(group_values, categories=categories).codes
+        if (group_codes < 0).any():
+            raise _CannotMatchPx("colour group outside the expected categories")
+        positions = np.flatnonzero(~group_values.duplicated().to_numpy()).tolist()
+    labels = [frame_values[0]] * len(positions)
+    if n_frames > 1:
+        positions.append(0)
+        labels.append(frame_values[1])
+    skeleton = _skeleton_figure(sorted_df, px_kwargs, positions, frame_column, labels)
+
+    names = list(categories) if group_column is not None else [""]
+    skeleton_traces = {trace.name: trace for trace in skeleton.data}
+    if len(skeleton.data) != len(names) or set(skeleton_traces) != set(names):
+        raise _CannotMatchPx("skeleton traces do not match the categories")
+    templates = {name: _template_trace(skeleton_traces[name]) for name in names}
+
+    def variant(template, in_frame):
+        trace = go.Scatter(template)
+        if hover_on:
+            trace.hovertemplate = hover_text
+        else:
+            # plotly express does not accept `hoverinfo`, so hover is switched off
+            # on the resulting traces instead.
+            trace.hoverinfo = "skip"
+            trace.hovertemplate = None
+        if in_frame:
+            if group_column is not None and style_frame_trace is not None:
+                style_frame_trace(trace)
+            trace.cliponaxis = False
+        return trace.to_plotly_json()
+
+    base_real = [variant(templates[name], False) for name in names]
+    frame_real = [variant(templates[name], True) for name in names]
+    base_empty = [
+        variant(_placeholder_trace(name, skeleton_traces[name]), False)
+        for name in names
+    ]
+    frame_empty = [
+        variant(_placeholder_trace(name, skeleton_traces[name]), True) for name in names
+    ]
+
+    columns = {
+        "x": px_kwargs["x"],
+        "y": px_kwargs["y"],
+        "text": px_kwargs["text"],
+        "ids": px_kwargs["animation_group"],
+    }
+    if hover_on:
+        columns["hovertext"] = px_kwargs["hover_name"]
+        columns["customdata"] = list(px_kwargs["custom_data"])
+    arrays = _validated_columns(sorted_df, columns)
+
+    # Rows of each (frame, group), in their order in `sorted_df` - the order
+    # Plotly Express gives the points of a trace.
+    key = frame_codes.astype(np.int64) * n_groups + group_codes
+    order = np.argsort(key, kind="stable")
+    bounds = np.searchsorted(key[order], np.arange(n_frames * n_groups + 1))
+
+    def traces_of_frame(frame, real, empty):
+        traces = []
+        for group in range(n_groups):
+            cell = frame * n_groups + group
+            rows = order[bounds[cell] : bounds[cell + 1]]
+            if len(rows) == 0:
+                traces.append(empty[group])
+            else:
+                traces.append(
+                    {**real[group], **{k: array[rows] for k, array in arrays.items()}}
+                )
+        return traces
+
+    annotation_base = None
+    annotation_frames = None
+    if annotation_df is not None:
+        annotation_base, annotation_frames = _annotation_traces(
+            annotation_df, annotation_px_kwargs, style_annotation_trace, frame_names
+        )
+
+    frames = []
+    for frame in range(n_frames):
+        traces = traces_of_frame(frame, frame_real, frame_empty)
+        if annotation_frames is not None:
+            traces.append(annotation_frames[frame])
+        frames.append({"data": traces, "name": frame_names[frame]})
+
+    skeleton.data = ()
+    skeleton.add_traces(traces_of_frame(0, base_real, base_empty))
+    if n_frames > 1:
+        skeleton.frames = frames
+        # Only the steps depend on the frames; take the rest as Plotly Express
+        # built it.
+        slider = skeleton.layout.sliders[0].to_plotly_json()
+        step = slider["steps"][0]
+        slider["steps"] = [
+            {**step, "args": [[name], step["args"][1]], "label": name}
+            for name in frame_names
+        ]
+        skeleton.layout.sliders = [slider]
+    return skeleton, annotation_base
+
+
+def _annotation_traces(annotation_df, px_kwargs, style_annotation_trace, frame_names):
+    """The annotation trace as `_build_go_figure` needs it: ``(first frame's
+    trace, per-frame traces)``, as dicts. Built the same way as the entity traces
+    - one `px.scatter` row for the styling, the arrays sliced from the whole
+    column - with one trace per frame."""
+    frame_column = px_kwargs["animation_frame"]
+    frame_codes, names, frame_values = _frame_labels(annotation_df[frame_column])
+    if names != frame_names:
+        raise _CannotMatchPx("annotation frames differ from the entity frames")
+    positions = [0, 0] if len(names) > 1 else [0]
+    labels = frame_values[:2]
+    skeleton = _skeleton_figure(
+        annotation_df, px_kwargs, positions, frame_column, labels
+    )
+    template = style_annotation_trace(_template_trace(skeleton.data[0]))
+    template.cliponaxis = False
+    template = template.to_plotly_json()
+
+    arrays = _validated_columns(
+        annotation_df,
+        {
+            "x": px_kwargs["x"],
+            "y": px_kwargs["y"],
+            "text": px_kwargs["text"],
+            "ids": px_kwargs["animation_group"],
+        },
+    )
+    order = np.argsort(frame_codes, kind="stable")
+    bounds = np.searchsorted(frame_codes[order], np.arange(len(names) + 1))
+    traces = [
+        {
+            **template,
+            **{
+                k: array[order[bounds[f] : bounds[f + 1]]]
+                for k, array in arrays.items()
+            },
+        }
+        for f in range(len(names))
+    ]
+    return traces[0], traces
 
 
 # Single-character strftime directives Python's datetime.strftime supports -
@@ -409,6 +741,19 @@ def _validate_row_engine(row_engine) -> str:
             f"Matching is case-insensitive."
         )
     return row_engine.lower()
+
+
+def _validate_figure_engine(figure_engine) -> str:
+    """Return ``figure_engine`` lower-cased, or raise naming the valid options."""
+    if not isinstance(figure_engine, str) or figure_engine.lower() not in get_args(
+        FigureEngine
+    ):
+        raise ValueError(
+            f"Invalid figure_engine passed: '{figure_engine}'. Options are: "
+            f"'go_figure' (the default) or 'px_scatter' (the original, slower "
+            f"implementation). Matching is case-insensitive."
+        )
+    return figure_engine.lower()
 
 
 def _format_each(series: pd.Series, formatter: Callable, row_engine: str) -> pd.Series:
@@ -620,6 +965,7 @@ def generate_animation(
     backend: AnimationBackend = "express",
     run_col_name: str | None = "auto",
     row_engine: RowEngine = "vectorised",
+    figure_engine: FigureEngine = "go_figure",
 ) -> go.Figure:
     """
     Generate an animated visualization of patient flow through a system.
@@ -933,6 +1279,15 @@ def generate_animation(
         ``time_display_units="day_clock"``. ``"legacy"`` is the original
         row-by-row implementation. Both give identical figures; the option exists
         so the two can be compared. Matching is case-insensitive.
+    figure_engine : {"go_figure", "px_scatter"}, optional
+        How the animated figure is built (express backend only; the ``go`` backend
+        ignores it). ``"go_figure"`` (the default) assembles the frames directly,
+        which is much faster on long animations - most of all with
+        ``entity_colour_by`` or ``entity_annotation_by``. ``"px_scatter"`` is the
+        original build, passing every row to ``px.scatter``. Both give identical
+        figures; the option exists so the two can be compared. Input the faster
+        build cannot reproduce exactly (an empty frame, say) is built the original
+        way whichever is chosen. Matching is case-insensitive.
 
     Returns
     -------
@@ -957,8 +1312,9 @@ def generate_animation(
     - The `snapshot_time` column is transformed to datetime strings, and a
       `snapshot_time_display` column is created for visual display.
     """
-    # Validate the engine before doing any work.
+    # Validate the engines before doing any work.
     row_engine = _validate_row_engine(row_engine)
+    figure_engine = _validate_figure_engine(figure_engine)
 
     # The run column survives both earlier pipeline stages, so a multi-replication
     # frame that reached this far is still caught rather than animated as a blend.
@@ -1486,26 +1842,140 @@ def generate_animation(
         _color_map.setdefault("_entity", overflow_text_color)
         _px_color_kwargs = dict(color=_icon_group_column, color_discrete_map=_color_map)
 
-    if str.lower(backend) in ["express", "px", "plotly express"]:
-        if hover_text_entity is None:
-            fig = px.scatter(
-                full_entity_df_plus_pos_copy.sort_values("snapshot_time_base"),
-                x="x_final",
-                y="y_final",
-                # Each frame is one step of time, with the gap being determined
-                # in the reshape_for_animation function
-                animation_frame="snapshot_time_display",
-                # Important to group by patient here
-                animation_group=entity_col_name,
-                text="icon_display",
-                range_x=[0, x_max],
-                range_y=[0, y_max],
-                height=plotly_height,
-                width=plotly_width,
-                # This sets the opacity of the points that sit behind
-                opacity=0,
-                **_px_color_kwargs,
-            )
+    # `color=` grouping is express-only (see `_px_color_kwargs` above) - the `go`
+    # backend sets its own font at trace-construction time instead, and never
+    # supports colour/legend at all (see its params' docstrings).
+    _is_express_backend = str.lower(backend) in ["express", "px", "plotly express"]
+
+    def _style_entity_trace(trace):
+        """Apply size, and colour/font-by-category if grouping is active, to one
+        entity trace - shared between the base traces and every frame's, since a
+        colour-grouped frame trace carries its own (initially empty) `textfont`
+        that otherwise blocks it inheriting `family`/`color` from the base trace -
+        confirmed via mutation testing, and the reason this exists as its own
+        per-frame pass rather than a single pass over `fig.data`.
+        """
+        trace.textfont.size = entity_icon_size
+        if _icon_group_column is not None and _is_express_backend:
+            # One trace per `_entity_icon_group` category (see its construction
+            # above) - each already carries its own colour via `trace.marker.color`
+            # (from `color_discrete_map`, or px's own default palette for a
+            # category the map doesn't cover), so copy that across rather than
+            # overwriting every trace with the same `overflow_text_color`, which
+            # would defeat the point of colouring entities in the first place.
+            trace.textfont.color = trace.marker.color
+            if trace.name != "_overflow" and _resolved_family is not None:
+                trace.textfont.family = _resolved_family
+                if _resolved_weight is not None and hasattr(trace.textfont, "weight"):
+                    trace.textfont.weight = _resolved_weight
+        else:
+            trace.textfont.color = overflow_text_color
+
+    def _style_annotation_trace(trace):
+        trace.name = "_annotation"
+        trace.showlegend = False
+        trace.hoverinfo = "skip"
+        trace.hovertemplate = None
+        trace.textfont = dict(
+            size=entity_annotation_size, color=entity_annotation_color
+        )
+        return trace
+
+    # Set when the figure came from `_build_go_figure`, whose frame traces already
+    # carry everything the per-frame passes below would give them.
+    _built_by_go_figure = False
+    _annotation_base = None
+
+    if _is_express_backend:
+        # Sorted once, and the same call whichever engine builds the figure: the
+        # sort is not stable, so the order of points that share a time depends on it.
+        _sorted_entity_df = full_entity_df_plus_pos_copy.sort_values(
+            "snapshot_time_base"
+        )
+        # The arguments of every `px.scatter` call that draws the entities below.
+        _px_kwargs = dict(
+            x="x_final",
+            y="y_final",
+            # Each frame is one step of time, with the gap being determined
+            # in the reshape_for_animation function
+            animation_frame="snapshot_time_display",
+            # Important to group by patient here
+            animation_group=entity_col_name,
+            text="icon_display",
+            range_x=[0, x_max],
+            range_y=[0, y_max],
+            height=plotly_height,
+            width=plotly_width,
+            # This sets the opacity of the points that sit behind
+            opacity=0,
+            **_px_color_kwargs,
+        )
+        if hover_text_entity is not None:
+            _px_kwargs.update(hover_name=event_col_name, custom_data=hovers)
+
+        fig = None
+        if figure_engine == "go_figure":
+            # Wherever the faster build cannot reproduce `px.scatter` exactly it
+            # gives up, and the original build below runs instead - so unusual
+            # input, and any error it should raise, are `px.scatter`'s own.
+            try:
+                _annotation_df = (
+                    _annotation_frame(
+                        full_entity_df_plus_pos_copy,
+                        entity_annotation_by,
+                        _not_overflow,
+                        entity_annotation_offset_y,
+                    )
+                    if entity_annotation_by is not None
+                    else None
+                )
+                fig, _annotation_base = _build_go_figure(
+                    _sorted_entity_df,
+                    _px_kwargs,
+                    group_column=_icon_group_column,
+                    categories=_all_icon_categories
+                    if _icon_group_column is not None
+                    else None,
+                    hover_text=hover_text,
+                    style_frame_trace=_style_entity_trace,
+                    annotation_df=_annotation_df.sort_values("snapshot_time_base")
+                    if _annotation_df is not None
+                    else None,
+                    annotation_px_kwargs=dict(
+                        x="x_final",
+                        y="_entity_annotation_y",
+                        animation_frame="snapshot_time_display",
+                        animation_group=entity_col_name,
+                        text="_entity_annotation_text",
+                        range_x=[0, x_max],
+                        range_y=[0, y_max],
+                        height=plotly_height,
+                        width=plotly_width,
+                        opacity=0,
+                    ),
+                    style_annotation_trace=_style_annotation_trace,
+                )
+                _built_by_go_figure = True
+            except _CannotMatchPx as reason:
+                logger.debug("figure_engine='go_figure' handed over: %s", reason)
+                fig = None
+                _annotation_base = None
+            except Exception:
+                # Not a case it is built to hand over, so a bug in the faster build
+                # or a frame nobody anticipated. The figure is still right, but
+                # slower, which nothing else would reveal.
+                logger.warning(
+                    "figure_engine='go_figure' failed unexpectedly and the figure "
+                    "was built with 'px_scatter' instead",
+                    exc_info=True,
+                )
+                fig = None
+                _annotation_base = None
+
+        if fig is not None:
+            pass
+        elif hover_text_entity is None:
+            fig = px.scatter(_sorted_entity_df, **_px_kwargs)
 
             if _icon_group_column is not None:
                 _reconcile_grouped_traces(fig, _all_icon_categories)
@@ -1518,26 +1988,7 @@ def generate_animation(
                     trace.hoverinfo = "skip"
                     trace.hovertemplate = None
         else:
-            fig = px.scatter(
-                full_entity_df_plus_pos_copy.sort_values("snapshot_time_base"),
-                x="x_final",
-                y="y_final",
-                # Each frame is one step of time, with the gap being determined
-                # in the reshape_for_animation function
-                animation_frame="snapshot_time_display",
-                # Important to group by patient here
-                animation_group=entity_col_name,
-                text="icon_display",
-                hover_name=event_col_name,
-                custom_data=hovers,
-                range_x=[0, x_max],
-                range_y=[0, y_max],
-                height=plotly_height,
-                width=plotly_width,
-                # This sets the opacity of the points that sit behind
-                opacity=0,
-                **_px_color_kwargs,
-            )
+            fig = px.scatter(_sorted_entity_df, **_px_kwargs)
 
             if _icon_group_column is not None:
                 _reconcile_grouped_traces(fig, _all_icon_categories)
@@ -1763,35 +2214,6 @@ def generate_animation(
             f"backend. Matching is case-insensitive."
         )
 
-    # `color=` grouping is express-only (see `_px_color_kwargs` above) - the `go`
-    # backend sets its own font at trace-construction time instead, and never
-    # supports colour/legend at all (see its params' docstrings).
-    _is_express_backend = str.lower(backend) in ["express", "px", "plotly express"]
-
-    def _style_entity_trace(trace):
-        """Apply size, and colour/font-by-category if grouping is active, to one
-        entity trace - shared between the base traces and every frame's, since a
-        colour-grouped frame trace carries its own (initially empty) `textfont`
-        that otherwise blocks it inheriting `family`/`color` from the base trace -
-        confirmed via mutation testing, and the reason this exists as its own
-        per-frame pass rather than a single pass over `fig.data`.
-        """
-        trace.textfont.size = entity_icon_size
-        if _icon_group_column is not None and _is_express_backend:
-            # One trace per `_entity_icon_group` category (see its construction
-            # above) - each already carries its own colour via `trace.marker.color`
-            # (from `color_discrete_map`, or px's own default palette for a
-            # category the map doesn't cover), so copy that across rather than
-            # overwriting every trace with the same `overflow_text_color`, which
-            # would defeat the point of colouring entities in the first place.
-            trace.textfont.color = trace.marker.color
-            if trace.name != "_overflow" and _resolved_family is not None:
-                trace.textfont.family = _resolved_family
-                if _resolved_weight is not None and hasattr(trace.textfont, "weight"):
-                    trace.textfont.weight = _resolved_weight
-        else:
-            trace.textfont.color = overflow_text_color
-
     # Update the size of the icons and labels
     # This is what determines the size of the individual emojis that
     # represent our people!
@@ -1809,7 +2231,7 @@ def generate_animation(
             if trace.name in ("_entity", "_overflow") or not show_entity_legend:
                 trace.showlegend = False
 
-        for frame in fig.frames or ():
+        for frame in () if _built_by_go_figure else (fig.frames or ()):
             for trace in frame.data:
                 if "marker" in trace:
                     _style_entity_trace(trace)
@@ -1829,32 +2251,18 @@ def generate_animation(
     # this one is never touched by `_style_entity_trace` or the flip-marker
     # logic above, so it can't inherit either. Express backend only, matching
     # `entity_colour_by`/`entity_icon_font` - the `go` backend gets neither.
-    if entity_annotation_by is not None and _is_express_backend:
-        _annotation_df = full_entity_df_plus_pos_copy.copy()
-        # NaN on the synthetic "+ N more" / gauge overflow row - it isn't a real
-        # entity, so it gets no annotation, the same exemption the icon trace
-        # already gives it from flipping and icon fonts.
-        _entity_annotation_text = _annotation_df[entity_annotation_by].where(
-            _not_overflow
-        )
-        # A phantom row (`step_snapshot_reveal_pop_in` / `spawn_in_from_arrival`,
-        # see `generate_animation_df`) is a real entity, not overflow, so the
-        # `.where` above leaves its real annotation text in place - unlike the icon
-        # trace, which is deliberately given an invisible `PHANTOM_ICON` on these
-        # rows. Blanked here to match: this is a second, independent `<text>` node
-        # with its own d3 join, so an unblanked real label would itself fly in at
-        # the reveal/spawn frame, one trace after the icon trace's own fly-in was
-        # just fixed. NaN would not do - a falsy `text` value gets its node removed
-        # by Plotly, which is exactly the failure mode this whole feature exists to
-        # avoid (see that docstring) - so this uses the same placeholder glyph the
-        # icon trace does.
-        if "_phantom" in _annotation_df.columns:
-            _entity_annotation_text = _entity_annotation_text.mask(
-                _annotation_df["_phantom"].fillna(False), PHANTOM_ICON
-            )
-        _annotation_df["_entity_annotation_text"] = _entity_annotation_text
-        _annotation_df["_entity_annotation_y"] = (
-            _annotation_df["y_final"] + entity_annotation_offset_y
+    if _annotation_base is not None:
+        fig.add_trace(_annotation_base)
+    if (
+        entity_annotation_by is not None
+        and _is_express_backend
+        and not _built_by_go_figure
+    ):
+        _annotation_df = _annotation_frame(
+            full_entity_df_plus_pos_copy,
+            entity_annotation_by,
+            _not_overflow,
+            entity_annotation_offset_y,
         )
 
         fig_annotation = px.scatter(
@@ -1870,16 +2278,6 @@ def generate_animation(
             width=plotly_width,
             opacity=0,
         )
-
-        def _style_annotation_trace(trace):
-            trace.name = "_annotation"
-            trace.showlegend = False
-            trace.hoverinfo = "skip"
-            trace.hovertemplate = None
-            trace.textfont = dict(
-                size=entity_annotation_size, color=entity_annotation_color
-            )
-            return trace
 
         fig.add_trace(_style_annotation_trace(fig_annotation.data[0]))
 
@@ -2197,7 +2595,7 @@ def generate_animation(
     # icons (drawn left of a low-x anchor) would otherwise be clipped at the
     # axis. Let that content spill into an enlarged margin rather than rescaling
     # the diagram.
-    _disable_axis_clipping(fig)
+    _disable_axis_clipping(fig, frames=not _built_by_go_figure)
     margin_updates = _overflow_margin_updates(
         event_position_df=event_position_df,
         entity_df=full_entity_df_plus_pos_copy,
@@ -2322,6 +2720,7 @@ def animate_activity_log(
     snapshot_alignment: SnapshotAlignment = "warm_up",
     reshape_engine: ReshapeEngine = "numpy",
     row_engine: RowEngine = "vectorised",
+    figure_engine: FigureEngine = "go_figure",
 ) -> go.Figure:
     """
     Generate an animated visualization of patient flow through a system.
@@ -2712,6 +3111,10 @@ def animate_activity_log(
         `row_engine` argument). Both give identical output; "vectorised"
         (default) is faster, and "legacy" is the original row-by-row
         implementation.
+    figure_engine : {"go_figure", "px_scatter"}, optional
+        How `generate_animation` builds the figure (its `figure_engine`
+        argument). Both give identical output; "go_figure" (default) is faster,
+        and "px_scatter" is the original build with `px.scatter`.
 
     Returns
     -------
@@ -2741,6 +3144,7 @@ def animate_activity_log(
     # Checked here rather than left to `generate_animation`, which runs only after
     # the (slow) reshape.
     row_engine = _validate_row_engine(row_engine)
+    figure_engine = _validate_figure_engine(figure_engine)
 
     # Check here as well as in reshape_for_animations, deliberately. This is the entry
     # point most users call, so the error should name this function's own arguments
@@ -2880,6 +3284,7 @@ def animate_activity_log(
         custom_hover_data=custom_hover_data,
         run_col_name=run_col_name,
         row_engine=row_engine,
+        figure_engine=figure_engine,
     )
 
     if debug_mode:

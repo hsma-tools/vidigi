@@ -94,7 +94,13 @@ def _assert_same_hover_columns(frame: pd.DataFrame):
 
 
 POSITIONED_NAMES = [case.name for case in corpus.POSITIONED_CASES]
-FRAME_SHAPES = [None, *corpus.FRAME_TRANSFORMS]
+# The column-dtype transforms are for the figure tests; the hover helpers are
+# compared here on the shapes that change which rows and columns exist.
+DTYPE_PREFIXES = ("string_dtype", "categorical_", "object_x", "boolean_")
+FRAME_SHAPES = [
+    None,
+    *(name for name in corpus.FRAME_TRANSFORMS if not name.startswith(DTYPE_PREFIXES)),
+]
 
 
 @pytest.mark.parametrize("shape", FRAME_SHAPES, ids=str)
@@ -377,7 +383,11 @@ ROW_CASE_PREFIXES = (
 )
 # Raises on pandas 2 (300 years in nanoseconds overflows a timedelta) but not on 3,
 # which keeps wider datetimes. Both engines still have to agree, whichever happens.
-DEPENDS_ON_THE_PANDAS_VERSION = {"err_years_overflow_timedelta"}
+DEPENDS_ON_THE_PANDAS_VERSION = {
+    "err_years_overflow_timedelta",
+    # Plotly Express 6 rejects a repeated `custom_data` column and 5.12 accepts it.
+    "err_hover_custom_data_duplicated",
+}
 ROW_CASES = [
     case
     for case in corpus.FIGURE_CASES
