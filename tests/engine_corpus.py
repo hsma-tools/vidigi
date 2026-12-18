@@ -950,7 +950,29 @@ def _duplicated_rank_column(df):
     return pd.concat([df, df[["rank"]]], axis=1)
 
 
+def _string_dtype_entity_ids(df):
+    return df.assign(entity_id=df["entity_id"].astype("string"))
+
+
+def _categorical_event(df):
+    return df.assign(event=df["event"].astype("category"))
+
+
+def _object_x_with_missing(df):
+    x = df["x_final"].astype(object)
+    x.iloc[::9] = None
+    return df.assign(x_final=x)
+
+
+def _boolean_age(df):
+    return df.assign(age=df["age"] > 40)
+
+
 FRAME_TRANSFORMS = {
+    "string_dtype_entity_ids": _string_dtype_entity_ids,
+    "categorical_event": _categorical_event,
+    "object_x_with_missing": _object_x_with_missing,
+    "boolean_age": _boolean_age,
     "empty": _empty_frame,
     "empty_without_additional": _empty_frame_without_additional,
     "shuffled_duplicated_index": _shuffled_duplicated_index,
@@ -1326,6 +1348,18 @@ def _build_figure_cases() -> list[FigureCase]:
         custom_hover_data=["priority", "priority"],
     )
     add("hover_custom_data_empty", a, hover_text_entity="Entity", custom_hover_data=[])
+
+    # Columns of unusual dtype, which Plotly converts to arrays one way or another.
+    add("dtype_string_entity_ids", a, transform="string_dtype_entity_ids")
+    add("dtype_categorical_event", a, transform="categorical_event")
+    add("dtype_object_x_with_missing", a, transform="object_x_with_missing")
+    add(
+        "dtype_boolean_annotation",
+        a,
+        transform="boolean_age",
+        entity_annotation_by="age",
+        entity_colour_by="priority",
+    )
 
     # The experimental go backend, which must be unaffected by any engine option.
     # It only accepts entity IDs that are floats - which they are whenever some

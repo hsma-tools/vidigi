@@ -457,6 +457,42 @@ def test_a_figure_is_still_built_when_the_faster_build_fails_unexpectedly():
     assert diff_outcomes(expected, actual) == []
 
 
+def test_an_unexpected_failure_of_the_faster_build_is_logged_as_a_warning(caplog):
+    case = corpus.FIGURE_BY_NAME["default"]
+    with (
+        caplog.at_level("DEBUG", logger="vidigi.animation"),
+        mock.patch.object(
+            animation, "_build_go_figure", side_effect=RuntimeError("boom")
+        ),
+    ):
+        corpus.run_figure(
+            _positioned(case.frame), case, corpus.POSITIONED_BY_NAME[case.frame], GO
+        )
+
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert "px_scatter" in caplog.records[0].getMessage()
+
+
+def test_a_planned_hand_over_is_only_logged_at_debug_level(caplog):
+    case = corpus.FIGURE_BY_NAME["empty_frame"]
+    with caplog.at_level("DEBUG", logger="vidigi.animation"):
+        corpus.run_figure(
+            _positioned(case.frame), case, corpus.POSITIONED_BY_NAME[case.frame], GO
+        )
+
+    assert [r.levelname for r in caplog.records] == ["DEBUG"]
+
+
+def test_a_figure_built_directly_logs_nothing(caplog):
+    case = corpus.FIGURE_BY_NAME["default"]
+    with caplog.at_level("DEBUG", logger="vidigi.animation"):
+        corpus.run_figure(
+            _positioned(case.frame), case, corpus.POSITIONED_BY_NAME[case.frame], GO
+        )
+
+    assert caplog.records == []
+
+
 def test_when_the_helper_gives_up_the_original_build_runs_on_the_whole_frame():
     case = corpus.FIGURE_BY_NAME["annotation"]
     scatter_calls = []

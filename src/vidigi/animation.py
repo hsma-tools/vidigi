@@ -1,5 +1,6 @@
 import base64
 import datetime as dt
+import logging
 import mimetypes
 import time
 import warnings
@@ -265,6 +266,9 @@ def _annotation_frame(
     _annotation_df["_entity_annotation_text"] = _entity_annotation_text
     _annotation_df["_entity_annotation_y"] = _annotation_df["y_final"] + offset_y
     return _annotation_df
+
+
+logger = logging.getLogger(__name__)
 
 
 class _CannotMatchPx(Exception):
@@ -1952,7 +1956,19 @@ def generate_animation(
                     style_annotation_trace=_style_annotation_trace,
                 )
                 _built_by_go_figure = True
+            except _CannotMatchPx as reason:
+                logger.debug("figure_engine='go_figure' handed over: %s", reason)
+                fig = None
+                _annotation_base = None
             except Exception:
+                # Not a case it is built to hand over, so a bug in the faster build
+                # or a frame nobody anticipated. The figure is still right, but
+                # slower, which nothing else would reveal.
+                logger.warning(
+                    "figure_engine='go_figure' failed unexpectedly and the figure "
+                    "was built with 'px_scatter' instead",
+                    exc_info=True,
+                )
                 fig = None
                 _annotation_base = None
 
