@@ -17,6 +17,10 @@
     - These have used the faster `"numpy"` reshape engine since 2.1.0, with no way to choose. `reshape_engine="pandas"` now runs the original implementation, for example to compare the two or to check whether the engine is behind an unexpected result. The default is still `"numpy"`, so nothing changes for existing callers
     - It accepts `"numpy"` or `"pandas"` (case-insensitive); anything else raises `ValueError` naming `reshape_engine`, before any work is done. The value is checked even where nothing is reshaped (`plot_warm_up_diagnostic` with `series="occupancy"` or `"duration"`, `activity_occupancy_stats` with no queue steps, `generate_dfg` without `occupancy_metrics`), so a mistyped value is never silently accepted
 
+### New examples
+
+- New `examples/feat_animation_engines/feat_animation_engines.ipynb` (Feature Breakdowns), which runs a five-day model through each stage of the animation pipeline under the faster and the original engines (`reshape_for_animations`' `engine`, `generate_animation`'s `row_engine` and `figure_engine`, all three through `animate_activity_log`, and `reshape_engine` on `TrialLogger.plot_queue_size` over a three-run trial), times them, and checks that every pair gives identical output. It also explains what each engine does differently, how the hand-overs to the original engines work, and how to see the figure engine's hand-overs in the logs
+
 ### Testing
 
 - Test count 2042 -> 3077. `generate_animation`'s two row engines are now held to each other by tests in the normal suite, on the hover columns and the time labels directly (where a dtype or index difference is visible), on the figures from 65 corpus cases, and on whole animations built from raw logs

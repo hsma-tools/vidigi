@@ -40,6 +40,7 @@ listing:
 
   - id: advanced_animation_tweaks
     contents:
+      - "feat_animation_engines/*.ipynb"
       - "feat_animation_warm_up/*.ipynb"
       - "feat_changing_sim_time/*.ipynb"
       - "feat_custom_icons/*.ipynb"
