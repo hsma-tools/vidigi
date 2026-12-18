@@ -17,7 +17,11 @@ from typing import Literal, TypeAlias
 import numpy as np
 import pandas as pd
 
-from vidigi.prep import reshape_for_animations
+from vidigi.prep import (
+    ReshapeEngine,
+    _validate_reshape_engine,
+    reshape_for_animations,
+)
 from vidigi.utils import (
     _resolve_run_column,
     _resolve_scenario_value,
@@ -1263,6 +1267,7 @@ def queue_size_over_time(
     event_type_col_name: str = "event_type",
     event_col_name: str = "event",
     pathway_col_name: str | None = None,
+    reshape_engine: ReshapeEngine = "numpy",
 ) -> pd.DataFrame:
     """
     Compute the size of one or more queues at regular snapshots, across every run.
@@ -1295,6 +1300,11 @@ def queue_size_over_time(
     pathway_col_name : str or None
         Column names forwarded to `reshape_for_animations`. See that function's
         docstring for their meaning.
+    reshape_engine : {"numpy", "pandas"}, default="numpy"
+        Which `reshape_for_animations` engine takes the snapshots (its `engine`
+        argument). Both give identical output; "numpy" is much faster, and
+        "pandas" is the original implementation. Matching is case-insensitive;
+        anything else raises `ValueError`.
 
     Returns
     -------
@@ -1313,6 +1323,7 @@ def queue_size_over_time(
       throughout, with a warning - otherwise a misspelt event name is
       indistinguishable from a queue that genuinely never formed.
     """
+    reshape_engine = _validate_reshape_engine(reshape_engine, "reshape_engine")
     run_col = _resolve_run_column(event_log, run_col_name)
     run_groups = (
         list(event_log.groupby(run_col, sort=False))
@@ -1342,6 +1353,7 @@ def queue_size_over_time(
             event_col_name=event_col_name,
             pathway_col_name=pathway_col_name,
             run_col_name=None,
+            engine=reshape_engine,
         )
 
         # Snapshots where nobody was in the model are still represented in the
@@ -2246,6 +2258,7 @@ def activity_occupancy_stats(
     resource_col_name: str = "resource_id",
     run_col_name: str | None = "auto",
     pathway_col_name: str | None = None,
+    reshape_engine: ReshapeEngine = "numpy",
 ) -> pd.DataFrame:
     """
     Summarise how many entities were present at each step of a process.
@@ -2293,6 +2306,11 @@ def activity_occupancy_stats(
 resource_col_name, run_col_name, pathway_col_name : str or None
         Column names, forwarded to `queue_size_over_time` /
         `resource_occupancy_over_time`. See those functions' docstrings.
+    reshape_engine : {"numpy", "pandas"}, default="numpy"
+        Which `reshape_for_animations` engine the queue path uses, forwarded to
+        `queue_size_over_time`. Both give identical output; "numpy" is much
+        faster, and "pandas" is the original implementation. Checked even when
+        there are no queue steps, so a mistyped value always raises `ValueError`.
 
     Returns
     -------
@@ -2316,6 +2334,7 @@ resource_col_name, run_col_name, pathway_col_name : str or None
             f"`across_runs` must be 'average' or 'pool', but {across_runs!r} "
             f"was passed."
         )
+    _validate_reshape_engine(reshape_engine, "reshape_engine")
 
     stat_cols = [
         "mean_occupancy",
@@ -2373,6 +2392,7 @@ resource_col_name, run_col_name, pathway_col_name : str or None
             event_type_col_name=event_type_col_name,
             event_col_name=event_col_name,
             pathway_col_name=pathway_col_name,
+            reshape_engine=reshape_engine,
         )
         frames.append(queue_series.assign(kind="queue"))
 

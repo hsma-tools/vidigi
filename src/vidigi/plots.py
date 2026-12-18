@@ -60,6 +60,7 @@ from vidigi.analysis import (
     resource_utilisation,
     welch_moving_average,
 )
+from vidigi.prep import ReshapeEngine, _validate_reshape_engine
 from vidigi.utils import _resolve_run_column
 
 # Which plotly API draws the chart. Mirrors `vidigi.animation.AnimationBackend`'s
@@ -108,6 +109,7 @@ def plot_queue_size(
     event_type_col_name: str = "event_type",
     event_col_name: str = "event",
     pathway_col_name: str | None = None,
+    reshape_engine: ReshapeEngine = "numpy",
     **kwargs,
 ) -> go.Figure:
     """
@@ -160,6 +162,10 @@ def plot_queue_size(
     entity_col_name, time_col_name, event_type_col_name, event_col_name,
     pathway_col_name : str or None
         Column names forwarded to `vidigi.analysis.queue_size_over_time`.
+    reshape_engine : {"numpy", "pandas"}, default="numpy"
+        Which `reshape_for_animations` engine counts the queues, forwarded to
+        `vidigi.analysis.queue_size_over_time`. Both give identical output;
+        "numpy" is much faster, and "pandas" is the original implementation.
     **kwargs : dict
         Additional keyword arguments passed to `plotly.express.line`. Ignored
         (with a warning) when `backend="go"`.
@@ -214,6 +220,7 @@ def plot_queue_size(
         event_type_col_name=event_type_col_name,
         event_col_name=event_col_name,
         pathway_col_name=pathway_col_name,
+        reshape_engine=reshape_engine,
     )
 
     mean_df = event_counts.groupby(["snapshot_time", "event"], as_index=False)[
@@ -1932,6 +1939,7 @@ def plot_warm_up_diagnostic(
     limit_duration: float | None = None,
     show_ensemble: bool = True,
     show_runs: bool = False,
+    reshape_engine: ReshapeEngine = "numpy",
     **col_kwargs,
 ) -> go.Figure:
     """
@@ -2013,6 +2021,13 @@ def plot_warm_up_diagnostic(
         one series at a time and so can afford to label each run. Drawn at
         each run's own full length, not truncated to the shortest run the
         way the summary trace(s) are.
+    reshape_engine : {"numpy", "pandas"}, default="numpy"
+        Which `reshape_for_animations` engine counts the queue for
+        `series="queue"`, forwarded to `vidigi.analysis.queue_size_over_time`.
+        Both give identical output; "numpy" is much faster, and "pandas" is the
+        original implementation. The other two series don't reshape, but the
+        value is checked whatever the `series`, so a mistyped one always raises
+        `ValueError`.
     **col_kwargs : dict
         Column-name keyword arguments forwarded to whichever underlying
         `vidigi.analysis` function `series` selects
@@ -2052,6 +2067,7 @@ def plot_warm_up_diagnostic(
         raise ValueError(
             f"`series` must be one of 'queue', 'occupancy', 'duration'; got {series!r}."
         )
+    reshape_engine = _validate_reshape_engine(reshape_engine, "reshape_engine")
 
     if series in ("queue", "occupancy"):
         if event is None:
@@ -2097,6 +2113,7 @@ def plot_warm_up_diagnostic(
             resolved_limit,
             every_x_time_units=every_x_time_units,
             warm_up=0,
+            reshape_engine=reshape_engine,
             **col_kwargs,
         )
         run_ids = sorted(counts["run_number"].dropna().unique().tolist()) or [pd.NA]
