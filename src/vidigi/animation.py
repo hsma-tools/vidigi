@@ -321,6 +321,21 @@ def _validated_columns(df: pd.DataFrame, columns: dict) -> dict:
     """The arrays Plotly stores for whole columns of `df`, keyed by trace
     attribute. Plotly converts values one at a time, so a slice of one of these
     equals what it would store for that slice passed on its own."""
+    for column in columns.values():
+        for name in [column] if isinstance(column, str) else column:
+            values = df[name]
+            # A nullable integer or boolean column with missing values becomes
+            # floats (or objects) as a whole, but a slice with none missing is
+            # converted on its own by Plotly Express and keeps its integers.
+            if (
+                pd.api.types.is_extension_array_dtype(values)
+                and (
+                    pd.api.types.is_numeric_dtype(values)
+                    or pd.api.types.is_bool_dtype(values)
+                )
+                and values.isna().any()
+            ):
+                raise _CannotMatchPx(f"nullable column {name!r} has missing values")
     scratch = go.Scatter(**{key: df[column] for key, column in columns.items()})
     return {key: scratch[key] for key in columns}
 

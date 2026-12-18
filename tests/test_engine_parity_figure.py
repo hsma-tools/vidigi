@@ -374,6 +374,62 @@ def test_the_animation_controls_are_the_ones_plotly_express_builds():
     assert len(layout["sliders"][0]["steps"]) == 3
 
 
+@pytest.mark.parametrize(
+    "values, dtype",
+    [
+        ([1, None, 3, 4], "Int64"),
+        ([1.5, None, 3.5, 4.5], "Float64"),
+        ([True, None, False, True], "boolean"),
+    ],
+)
+def test_a_nullable_column_with_missing_values_is_handed_to_plotly_express(
+    values, dtype
+):
+    """Plotly converts a nullable column's values per slice, not as a whole: with
+    one NA the whole column becomes floats, yet a slice without it stays integers
+    when Plotly Express converts that slice by itself."""
+    frame = _small_frame(entity_id=pd.array(values, dtype=dtype))
+
+    with pytest.raises(animation._CannotMatchPx):
+        _build_small(frame)
+
+
+def test_a_nullable_column_without_missing_values_is_built_directly():
+    frame = _small_frame(entity_id=pd.array([1, 2, 3, 4], dtype="Int64"))
+
+    fig, _ = _build_small(frame)
+    expected = px.scatter(frame, **_small_kwargs())
+
+    assert [list(t.ids) for f in fig.frames for t in f.data] == [
+        list(t.ids) for f in expected.frames for t in f.data
+    ]
+    assert [t.ids.dtype for f in fig.frames for t in f.data] == [
+        t.ids.dtype for f in expected.frames for t in f.data
+    ]
+
+
+def test_nullable_custom_data_with_missing_values_matches_either_way():
+    case = corpus.FIGURE_BY_NAME["hover_custom_data"]
+    frame = _positioned(case.frame).copy()
+    frame["age"] = frame["age"].astype("Int64")
+    frame.loc[frame.index[::7], "age"] = pd.NA
+
+    outcomes = []
+    for engine in ("px_scatter", "go_figure"):
+        outcomes.append(
+            (
+                corpus.run_figure(
+                    frame,
+                    case,
+                    corpus.POSITIONED_BY_NAME[case.frame],
+                    {"figure_engine": engine},
+                ),
+            )
+        )
+
+    assert diff_outcomes(outcomes[0][0], outcomes[1][0]) == []
+
+
 def test_the_helper_gives_up_when_plotly_express_adds_a_per_point_attribute():
     """A px that began setting another per-point attribute would have it copied
     into every frame from the skeleton's one row."""
@@ -439,7 +495,7 @@ def test_the_faster_build_asks_plotly_express_for_one_row_per_colour_group_only(
 
     assert len(scatter_calls) == 1
     # The groups of the "colour_by" case: urgent and routine, plus the first frame.
-    assert scatter_calls[0] <= 4
+    assert scatter_calls[0] == 3
 
 
 # --------------------------------------------------------------------------- #
