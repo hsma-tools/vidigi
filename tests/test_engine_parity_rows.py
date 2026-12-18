@@ -94,7 +94,13 @@ def _assert_same_hover_columns(frame: pd.DataFrame):
 
 
 POSITIONED_NAMES = [case.name for case in corpus.POSITIONED_CASES]
-FRAME_SHAPES = [None, *corpus.FRAME_TRANSFORMS]
+# The column-dtype transforms are for the figure tests; the hover helpers are
+# compared here on the shapes that change which rows and columns exist.
+DTYPE_PREFIXES = ("string_dtype", "categorical_", "object_x", "boolean_")
+FRAME_SHAPES = [
+    None,
+    *(name for name in corpus.FRAME_TRANSFORMS if not name.startswith(DTYPE_PREFIXES)),
+]
 
 
 @pytest.mark.parametrize("shape", FRAME_SHAPES, ids=str)

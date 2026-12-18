@@ -15,7 +15,7 @@
 
 ### Testing
 
-- Test count 2042 -> 3025. `generate_animation`'s two row engines are now held to each other by tests in the normal suite, on the hover columns and the time labels directly (where a dtype or index difference is visible), on the figures from 65 corpus cases, and on whole animations built from raw logs
+- Test count 2042 -> 2857. `generate_animation`'s two row engines are now held to each other by tests in the normal suite, on the hover columns and the time labels directly (where a dtype or index difference is visible), on the figures from 65 corpus cases, and on whole animations built from raw logs
     - The corpus gains frames with no rows, frames whose rows are shuffled under repeated index labels, and `day_clock` / `d` on overflow and gauge frames, which guard against a rewrite that is right on a tidy frame and wrong on an awkward one
 - `generate_animation`'s two figure engines are held to each other the same way, on every figure case in the corpus (colour groups, annotations, fonts, templates, hover on and off, single-frame animations, labels that repeat, empty frames) and on whole animations built from raw logs
     - The comparison covers each array's dtype as well as its values, and a separate test confirms that the faster build produces the corpus figures itself rather than falling back to Plotly Express on all of them, which would also have passed
